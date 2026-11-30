@@ -16,7 +16,7 @@ Statistics
   in G (equal-time spin/charge correlations, all two-body correlators) can have tails P(|O| > y) ~ y^-3/2,
   i.e. infinite variance; tail_stats and tail_curve measure the tail exponent.
 
-Bridge link (chains generated with `HMC: bridge:`; notes deck 7)
+Bridge link (chains generated with `HMC: bridge:`; src/NSL/MarkovChain/bridgeLink.tpp)
   The reduced files then hold bins of weight * O with the weight 1/Lambda of every configuration, and the bins
   of the weight (`weights`). The estimate is the ratio sum_b (wO)_b / sum_b w_b over all bins of a run. Every
   accessor that returns bins (Chain/Run.onebody, .equaltime, exciton_bins, pp_bins) returns pseudo-bins of that

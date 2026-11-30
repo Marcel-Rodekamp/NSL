@@ -31,11 +31,20 @@
  *
  *  Multi-slice bridge (slice = AllSlices): the same operator averaged over all time slices, k = (t, i, x),
  *  2 Nx Nt terms, c_k = theta x e_{t,i}, and Lambda = mean_{t,i,x} R_{t,i,x}. The ratios at every slice come from
- *  the same force, so the heat bath costs the same. Why: a zero of det M_p is seen by the single-slice bridge only
- *  through the generalized density at slice b; a configuration whose near-zero mode lives at other times keeps a
- *  small Lambda and an unbounded O/Lambda (deck 07 of Executables/PPP/notes). Averaged over all slices, Lambda grows
- *  like 1/det^2 at every zero. At theta = pi/2, Lambda = mean_{t,i} (1/2 + 2 y_i(t)^2) is the configuration's
- *  estimator of the local moment <s_x^2>.
+ *  the same force, so the heat bath costs the same. At theta = pi/2, Lambda = mean_{t,i} (1/2 + 2 y_i(t)^2) is the
+ *  configuration's estimator of the local moment <s_x^2>.
+ *  Why one slice is not enough: near a zero of det M_p, at distance s along the unit normal g of the zero set in
+ *  field space (sum_{t,i} g_{t,i}^2 = 1), y_i(t) ~ -g_{t,i} / s, so
+ *      single slice:  Lambda_b   ~ cos^2(theta/2) + (4 sin^2(theta/2) / Nx)      |g_b|^2 / s^2,
+ *      all slices:    Lambda_all ~ cos^2(theta/2) + (4 sin^2(theta/2) / (Nx Nt))       1 / s^2.
+ *  The single-slice bridge sees a zero only through |g_b|^2, the share of the normal at slice b. Near-zero modes are
+ *  localized in imaginary time, so for a zero away from b that share is exponentially small: Lambda_b stays at its
+ *  floor until s is tiny, the chain samples the plain weight ~ s^2 there, and O / Lambda_b, with O ~ C_O / s^2, can
+ *  reach C_O / |g_b|^2. The bound is not uniform over the zeros, and the heavy tails come back as beta grows in units
+ *  of the width of a mode. Example (perylene, Mataga-Nishimoto, beta = 24, Nt = 288, b = 0): near one zero the
+ *  per-slice Lambda_t peaked at 1.1e5 at tau ~ 8 while Lambda_0 stayed at 0.6, the chain stuck, and the numerator
+ *  <s^2>_phi / Lambda_0 reached 1303 against ~1 on a typical configuration. The multi-slice Lambda grows like
+ *  1/(Nx Nt s^2) at every zero, wherever its normal points.
  *
  *  Why the variance is finite (mu = 0, bipartite lattice): on every configuration Re n_x(t) = 1/2, so with
  *  n = 1/2 + i y,  R_{i,+-} = (cos(theta/2) -+ 2 y_i sin(theta/2))^2  and

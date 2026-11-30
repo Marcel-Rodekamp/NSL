@@ -104,8 +104,8 @@ python python/ppp_geometry.py perylene --bridge-hopping 0.9 ...   # rescale the 
 The meta data of an ensemble contains the interaction (`<name>/Meta/PPP/{form,V,...}`).
 
 Slides explaining these changes, the spin-basis restriction, the ED benchmarks, exact Fourier
-acceleration and the bugs fixed along the way are in [notes/](notes/index.qmd)
-(Quarto revealjs; `quarto render` in that folder writes `notes/_slides/`).
+acceleration and the bugs fixed along the way are research notes, kept in a separate repository
+(`NSL-notes`), not in NSL.
 
 ## Exact Fourier acceleration
 
@@ -134,7 +134,7 @@ P. Buividovich, [arXiv:2404.09723](https://arxiv.org/abs/2404.09723)):
   largest eigenvalue. `v_0` is 98.7 % the uniform vector, so this mode couples to the total
   charge; "staggered" modes alternate in sign between the sublattices. `a_k`, the
   observables in `python/ppp_autocorr.py`, are the time-summed field along `v_k`, normalized
-  to unit variance for the gauge action alone (notes deck 4).
+  to unit variance for the gauge action alone.
 
 `Nmd` counts steps as before and is tuned by `autotuner.py` in the same way (tested on
 benzene); at equal acceptance it is about half the leapfrog value. The default leapfrog

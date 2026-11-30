@@ -15,7 +15,7 @@ computed here (equal-time spin and charge correlations); what stays linear is st
 configuration (--bin 1, the default) or averaged over bins of B consecutive configurations (--bin B; the
 analysis can then only use bins of multiples of B).
 
-Bridge link (chains generated with `HMC: bridge:`, notes deck 7): the configurations are distributed with
+Bridge link (chains generated with `HMC: bridge:`; src/NSL/MarkovChain/bridgeLink.tpp): the configurations are distributed with
 w(phi) Lambda(phi) instead of the target w(phi). Every per-configuration quantity O is multiplied by the weight
 1/Lambda before it is binned, and the bins of the weight are stored in `weights`: the estimate of <O> is
 sum_b O_b / sum_b weights_b (ppp_analysis does this). Lambda = 1/(2 Nx) sum_{i, x = +-1}
@@ -291,7 +291,7 @@ def logdet_particle(K, phi, delta, eK=None):
 # ----------------------------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------------------------
-# bridge link (notes deck 7; src/NSL/MarkovChain/bridgeLink.tpp)
+# bridge link (src/NSL/MarkovChain/bridgeLink.tpp)
 # ----------------------------------------------------------------------------------------------
 
 ALL_SLICES = "all"      # the bridge slice of the multi-slice bridge (all time slices)
