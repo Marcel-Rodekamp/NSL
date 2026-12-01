@@ -30,6 +30,8 @@ Phase (runs at mu != 0 or with an offset: attrs/phase = 1)
   they are complex, and every accessor takes the real part only after the ratio. The exact <O> of a Hermitian O is
   real: the target ensemble e^{-S} is invariant under Re phi -> -Re phi, which conjugates S and G. phase_summary gives
   the average phase <e^{-i Im S}> of a run; its relative error sets the cost of the reweighting.
+  An imaginary chemical potential (attrs/mu_imag) keeps the action real (no phase), but the expectation values are
+  complex: observables odd under charge conjugation are imaginary, e.g. <Q>. equaltime(..., real=False) keeps them.
 
 Single-particle correlators (charge basis, orbital basis of ppp_reduce.py, per symmetry class)
   addition  A_ab(t) = <c_a(t) c^+_b(0)>   ~ sum_n e^{-(E_{N+1,n} - E_N) t}   (electron added)
@@ -164,6 +166,7 @@ class Chain:
             a = f.attrs
             self.name, self.Nt, self.Nx = str(a["name"]), int(a["Nt"]), int(a["Nx"])
             self.beta, self.delta, self.mu = float(a["beta"]), float(a["delta"]), float(a["mu"])
+            self.mu_imag = float(a.get("mu_imag", 0.0))
             self.sources = np.array(a["sources"])
             self.bin = int(a.get("bin", 1))                  # configurations per stored bin (stage 1 --bin)
             self.skip = -(-d // self.bin)                    # bins dropped at the start (ceil)
@@ -264,11 +267,11 @@ class Chain:
         with h5py.File(self.path, "r") as f:
             return tuple(_binned_dataset(f[f"equaltime/{k}"], r, self.skip) for k in ("G", "ss", "qq"))
 
-    def equaltime(self, binsize):
-        """binned equal-time G = <c c^+>, <s_x s_y>, <q_x q_y> (real parts), each (nbins, Nx, Nx) (pseudo-bins of
-        this chain alone with the bridge link or a phase)"""
+    def equaltime(self, binsize, real=True):
+        """binned equal-time G = <c c^+>, <s_x s_y>, <q_x q_y> (real parts; complex with real=False, e.g. at an imaginary
+        chemical potential), each (nbins, Nx, Nx) (pseudo-bins of this chain alone with the bridge link or a phase)"""
         w = self.weights(binsize)
-        return tuple(np.real(reweight(x, w)) for x in self.equaltime_raw(binsize))
+        return tuple(np.real(p) if real else p for p in (reweight(x, w) for x in self.equaltime_raw(binsize)))
 
 
 class Run:
@@ -286,7 +289,7 @@ class Run:
             assert c.phase == c0.phase, f"{c.tag}: phase weights differ from {c0.tag}"
         for k in ("Nt", "Nx", "beta", "delta", "mu", "U", "eps", "orbital_class", "partner", "classes",
                   "positions", "sublattice", "K", "V", "V_eigenvalues", "yml_text", "has_noninteracting", "bridge",
-                  "phase"):
+                  "phase", "mu_imag"):
             setattr(self, k, getattr(c0, k))
         self.label = name
 
@@ -309,11 +312,13 @@ class Run:
         F, B = (reweight(np.concatenate([p[k] for p in parts]), w) for k in range(2))
         return addition_removal(F, B)
 
-    def equaltime(self, binsize):
-        """binned equal-time G, <s s>, <q q> of all chains (real parts of the pseudo-bins of the run-wide ratio)"""
+    def equaltime(self, binsize, real=True):
+        """binned equal-time G, <s s>, <q q> of all chains (real parts of the pseudo-bins of the run-wide ratio; complex
+        with real=False)"""
         parts = [c.equaltime_raw(binsize) for c in self.chains]
         w = self.weights(binsize)
-        return tuple(np.real(reweight(np.concatenate([p[k] for p in parts]), w)) for k in range(3))
+        out = (reweight(np.concatenate([p[k] for p in parts]), w) for k in range(3))
+        return tuple(np.real(x) if real else x for x in out)
 
     def chain_of_bins(self, binsize):
         return np.concatenate([np.full(c.nbins(binsize), i) for i, c in enumerate(self.chains)])

@@ -121,14 +121,16 @@ def static_setup(yml, window_energy):
     window, exc, pps, ppt = operator_bases(orb, window_energy)
     offset = float(sysyml.get("offset", 0.0))
     return dict(name=sysyml["name"], Nt=Nt, beta=beta, delta=beta / Nt, Nx=Nx, mu=mu, offset=offset,
-                orb=orb, window=window, exc=exc, pps=pps, ppt=ppt, phase=abs(offset) > 1e-12)
+                orb=orb, window=window, exc=exc, pps=pps, ppt=ppt, phase=abs(offset) > 1e-12,
+                mu_imag=float(sysyml.get("imaginary mu", 0.0)))
 
 
 def write_static(fo, st, **attrs):
     """The attributes (those of static_setup and `attrs`), orbitals/ and the operator pairs of a stage-2 file"""
     orb = st["orb"]
     fo.attrs.update(dict(name=st["name"], Nt=st["Nt"], beta=st["beta"], delta=st["delta"], Nx=st["Nx"], mu=st["mu"],
-                         offset=st["offset"], phase=int(st["phase"]), stage=2, version=VERSION, contact_terms=1, **attrs))
+                         mu_imag=st["mu_imag"], offset=st["offset"], phase=int(st["phase"]), stage=2, version=VERSION,
+                         contact_terms=1, **attrs))
     fo["orbitals/U"], fo["orbitals/eps"], fo["orbitals/class"] = orb["U"], orb["eps"], orb["cls"]
     fo["orbitals/partner"], fo["orbitals/window"] = orb["partner"], st["window"]
     fo["orbitals/class_names"] = np.array(orb["class_names"], dtype="S")

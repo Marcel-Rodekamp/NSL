@@ -102,8 +102,13 @@ static int runPPP(int argc, char* argv[]){
     params["h5file"]            = yml["fileIO"]["h5file"].as<std::string>();
     // The offset: tangent plane/NLO plane
     params["offset"] = yml["system"]["offset"] ? yml["system"]["offset"].as<double>() : 0.0;
-    // Chemical Potential
-    params["mu"]     = yml["system"]["mu"]     ? yml["system"]["mu"].as<double>()     : 0.0;
+    // Chemical potential mu + i `imaginary mu` (the imaginary part keeps the action real in the charge basis: it is a
+    // constant real shift of the field in the fermion matrices). mu stays a double without an imaginary part.
+    {
+        const double muRe = yml["system"]["mu"] ? yml["system"]["mu"].as<double>() : 0.0;
+        const double muIm = yml["system"]["imaginary mu"] ? yml["system"]["imaginary mu"].as<double>() : 0.0;
+        if (muIm == 0.0) { params["mu"] = muRe; } else { params["mu"] = NSL::complex<double>(muRe, muIm); }
+    }
 
     // tune Nmd (default), plain run, or the legacy protocol of autotuner8/autotuner.py
     using NSL::MCMC::Autotune::Mode;
@@ -239,8 +244,9 @@ static int runPPP(int argc, char* argv[]){
         if (b["slice"]) {
             slice = b["slice"].as<std::string>() == "all" ? BridgeType::AllSlices : b["slice"].as<NSL::size_t>();
         }
-        if (!lattice.bipartite() || params["mu"].to<double>() != 0.0 || params["offset"].to<double>() != 0.0) {
-            throw std::runtime_error("`HMC: bridge` needs a bipartite lattice, mu = 0 and offset = 0 "
+        const NSL::complex<double> mu = params["mu"].to<NSL::complex<double>>();
+        if (!lattice.bipartite() || mu.real() != 0.0 || mu.imag() != 0.0 || params["offset"].to<double>() != 0.0) {
+            throw std::runtime_error("`HMC: bridge` needs a bipartite lattice, mu = 0 (no `imaginary mu`) and offset = 0 "
                                      "(there |det M_p|^2 is the sign-free fermion weight)");
         }
         bridge.emplace(S_fermion, params["Nt"].to<NSL::size_t>(), params["Nx"].to<NSL::size_t>(), theta, slice);

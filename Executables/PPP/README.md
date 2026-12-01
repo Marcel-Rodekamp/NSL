@@ -107,6 +107,10 @@ python python/ppp_geometry.py perylene --bridge-hopping 0.9 ...   # rescale the 
   `analysis/ppp_ensemble_analysis.ipynb` gives the average phase `<e^{-i Im S}>`. The hole propagators
   stay redundant, because both spins see the same field and `mu`. Stage 2 still needs `mu = 0`, and the
   bridge link needs `mu = 0` and `offset = 0`.
+* **Imaginary chemical potential**: `system: imaginary mu: x` sets `mu + i x`. The imaginary part is a constant real
+  shift of the field in the fermion matrices, so the action stays real and there is no phase (and no sign problem).
+  Expectation values are complex, though: those odd under charge conjugation are imaginary, e.g. `<Q>`; use
+  `ppp_analysis` `equaltime(binsize, real=False)`. They are periodic in `x` with period `2π/β`.
 
 The meta data of an ensemble contains the interaction (`<name>/Meta/PPP/{form,V,...}`).
 

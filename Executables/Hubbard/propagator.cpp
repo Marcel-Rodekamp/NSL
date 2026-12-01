@@ -231,7 +231,13 @@ int propagator(NSL::Parameter & params){
     params["beta"] = yml["system"]["beta"].as<double>();
     params["Nt"]   = yml["system"]["Nt"].as<NSL::size_t>();
     params["Nx"]   = yml["system"]["nions"].as<NSL::size_t>();
-    params["mu"]   = yml["system"]["mu"] ? yml["system"]["mu"].as<double>() : 0.0;
+    // Chemical potential mu + i `imaginary mu` (the imaginary part keeps the action real in the charge basis: it is a
+    // constant real shift of the field in the fermion matrices). mu stays a double without an imaginary part.
+    {
+        const double muRe = yml["system"]["mu"] ? yml["system"]["mu"].as<double>() : 0.0;
+        const double muIm = yml["system"]["imaginary mu"] ? yml["system"]["imaginary mu"].as<double>() : 0.0;
+        if (muIm == 0.0) { params["mu"] = muRe; } else { params["mu"] = NSL::complex<double>(muRe, muIm); }
+    }
     params["h5file"] = yml["fileIO"]["h5file"].as<std::string>();
     const NSL::size_t Nx = params["Nx"].to<NSL::size_t>();
 

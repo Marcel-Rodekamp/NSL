@@ -13,7 +13,7 @@
  *  directory, the defaults of the Python reductions), or `measurements: reduced: {stage1: ..., stage2: ...}` of
  *  the yml.
  *
- *  Relevant entries of the yml: system (name, beta, Nt, nions, mu, lattice), fileIO: h5file,
+ *  Relevant entries of the yml: system (name, beta, Nt, nions, mu, imaginary mu, lattice), fileIO: h5file,
  *  measurements: Number Time Sources (default 1, as for Executables/Hubbard/propagator); measurements: basis, if
  *  given, must be charge.
  *
@@ -48,7 +48,13 @@ int measurePPP(NSL::Parameter & params){
     params["beta"] = yml["system"]["beta"].as<double>();
     params["Nt"]   = yml["system"]["Nt"].as<NSL::size_t>();
     params["Nx"]   = yml["system"]["nions"].as<NSL::size_t>();
-    params["mu"]   = yml["system"]["mu"] ? yml["system"]["mu"].as<double>() : 0.0;
+    // Chemical potential mu + i `imaginary mu` (the imaginary part keeps the action real in the charge basis: it is a
+    // constant real shift of the field in the fermion matrices). mu stays a double without an imaginary part.
+    {
+        const double muRe = yml["system"]["mu"] ? yml["system"]["mu"].as<double>() : 0.0;
+        const double muIm = yml["system"]["imaginary mu"] ? yml["system"]["imaginary mu"].as<double>() : 0.0;
+        if (muIm == 0.0) { params["mu"] = muRe; } else { params["mu"] = NSL::complex<double>(muRe, muIm); }
+    }
     params["h5file"] = yml["fileIO"]["h5file"].as<std::string>();
     const std::string name = params["name"];
     const NSL::size_t Nt = params["Nt"].to<NSL::size_t>();

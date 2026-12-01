@@ -257,7 +257,8 @@ class FermionPropagator: public Measurement {
         }
         if (this->params_.contains("fermiWindowBelow")) { req.below = this->params_["fermiWindowBelow"].template to<int>(); }
         if (this->params_.contains("fermiWindowAbove")) { req.above = this->params_["fermiWindowAbove"].template to<int>(); }
-        const double mu = this->params_.contains("mu") ? this->params_["mu"].template to<double>() : 0.;
+        // the real part of mu shifts the single-particle energies eps = -(lambda + mu); an imaginary part does not
+        const double mu = this->params_.contains("mu") ? this->params_["mu"].template to<NSL::complex<double>>().real() : 0.;
         const torch::Tensor K = static_cast<torch::Tensor>(hfm_.Lat.hopping_matrix());
         const PropagatorTools::EigenbasisSelection sel = PropagatorTools::selectHoppingEigenbasis(K, mu, req);
         const torch::Tensor V = PropagatorTools::recordEigenbasis<Type>(

@@ -32,7 +32,9 @@ bridge link, which needs mu = 0 and offset = 0, so the two do not occur together
 <O> = sum_b (w O)_b / sum_b w_b is formed in the analysis before any real part is taken; the bins of w are bin averages
 of the phase, whose mean is the average phase <e^{-i Im S}> of the run. attrs/phase = 1 marks such files. The hole
 species stays redundant: both spins see the same field and mu, so G_h follows from G_p on every configuration
-(ppp_wick.py).
+(ppp_wick.py). An imaginary chemical potential (`system: imaginary mu`, attrs/mu_imag) keeps the action real (it is a
+constant real shift of the field in the fermion matrices), so it needs no phase; its observables are complex,
+e.g. <Q> is imaginary.
 
 Output (plain h5py; c = configuration index, b = bin index (= c for --bin 1), t = Nt time separations,
 sizes in the attributes):
@@ -368,6 +370,7 @@ def static_setup(yml, n_orbitals=0):
     sysyml = yml["system"]
     Nt, beta = int(sysyml["Nt"]), float(sysyml["beta"])
     Nx, mu = int(sysyml["nions"]), float(sysyml.get("mu", 0.0))
+    mu_imag = float(sysyml.get("imaginary mu", 0.0))          # mu + i mu_imag; the imaginary part keeps S real
     offset = float(sysyml.get("offset", 0.0))
     K = ppp_ed.hopping_matrix(sysyml)
     V = interaction(yml, Nx)
@@ -381,9 +384,9 @@ def static_setup(yml, n_orbitals=0):
         classes.setdefault(orb["class_names"][orb["cls"][k]], []).append(int(k))
     lamV, QV = np.linalg.eigh(V)
     order = np.argsort(lamV)[::-1]
-    do_sign = abs(mu) < 1e-12 and abs(offset) < 1e-12 and orb["sublattice"] is not None
+    do_sign = abs(mu) < 1e-12 and abs(mu_imag) < 1e-12 and abs(offset) < 1e-12 and orb["sublattice"] is not None
     phase = abs(mu) > 1e-12 or abs(offset) > 1e-12            # complex action: weights e^{-i Im S}
-    return dict(name=sysyml["name"], Nt=Nt, beta=beta, delta=beta / Nt, Nx=Nx, mu=mu, offset=offset, K=K, V=V,
+    return dict(name=sysyml["name"], Nt=Nt, beta=beta, delta=beta / Nt, Nx=Nx, mu=mu, mu_imag=mu_imag, offset=offset, K=K, V=V,
                 pos=pos, orb=orb, keep=keep, classes=classes, lamV=lamV[order], QV=QV[:, order], do_sign=do_sign,
                 phase=phase)
 
@@ -403,7 +406,7 @@ def write_static(fo, st, **attrs):
     """The attributes (those of static_setup and `attrs`) and the groups lattice/ and orbitals/ of a stage-1 file"""
     orb = st["orb"]
     fo.attrs.update(dict(name=st["name"], Nt=st["Nt"], beta=st["beta"], delta=st["delta"], Nx=st["Nx"], mu=st["mu"],
-                         offset=st["offset"], phase=int(st["phase"]), **attrs))
+                         mu_imag=st["mu_imag"], offset=st["offset"], phase=int(st["phase"]), **attrs))
     fo["lattice/K"], fo["lattice/V"], fo["lattice/positions"] = st["K"], st["V"], st["pos"]
     fo["lattice/V_eigenvalues"], fo["lattice/V_eigenvectors"] = st["lamV"], st["QV"]
     if orb["sublattice"] is not None:
