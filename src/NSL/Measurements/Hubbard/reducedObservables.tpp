@@ -38,8 +38,10 @@ namespace NSL::Measure::Hubbard {
  *
  *  Configurations are identified by their id in the chain (markovChain/<id>), which must be 0, 1, 2, ... in order.
  *  Bridge-link chains: every per-configuration quantity is multiplied by w = 1/Lambda before binning, and the bins
- *  of w are stored in `weights` of both files, as in the Python reduction. mu = 0 on a bipartite lattice is required
- *  for the sign and the fermion action (config/S_fermion_phi exists only then) and for stage 2.
+ *  of w are stored in `weights` of both files, as in the Python reduction. Runs with a complex action (mu != 0 or an
+ *  offset; attribute phase = 1 of the skeletons): w = e^{-i Im S} with the action S stored by the HMC, and `weights`
+ *  is complex. mu = 0 on a bipartite lattice is required for the sign and the fermion action (config/S_fermion_phi
+ *  exists only then) and for stage 2.
  */
 template<NSL::Concept::isNumber Type, NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType>
 class ReducedObservables {
@@ -114,7 +116,7 @@ class ReducedObservables {
     // (E, ss, qq) of ppp_wick.equal_time, averaged over the time slices
     std::array<torch::Tensor, 3> equalTime_(const torch::Tensor & Gtt) const;
     double holeRelation_(const typename Propagator::Spatial & P, const typename Propagator::Spatial & H) const;
-    void stage2Config_(const typename Propagator::Spatial & P, const torch::Tensor & Gtt, double w);
+    void stage2Config_(const typename Propagator::Spatial & P, const torch::Tensor & Gtt, const c10::Scalar & w);
     void checkContractions_(const typename Propagator::Spatial & P, const torch::Tensor & Gtt);
 
     // --- output ---
@@ -124,6 +126,12 @@ class ReducedObservables {
     template<typename T> static void append_(HighFive::File & f, const std::string & path, const T * data, NSL::size_t rows, NSL::size_t at);
     static void appendComplex_(HighFive::File & f, bool single, const std::string & path, const torch::Tensor & t, NSL::size_t rows, NSL::size_t at);
     static void appendReal_(HighFive::File & f, bool single, const std::string & path, const torch::Tensor & t, NSL::size_t rows, NSL::size_t at);
+    //! the bin average of the weight to `weights` (complex with a phase, real otherwise)
+    void appendWeight_(HighFive::File & f, NSL::size_t at) const {
+        const std::complex<double> wbin = wsum_ / double(B_);
+        if (phase_) { append_(f, "weights", &wbin, 1, at); }
+        else { const double re = wbin.real(); append_(f, "weights", &re, 1, at); }
+    }
 
     Propagator invM_;
     HighFive::File out_;
@@ -132,6 +140,7 @@ class ReducedObservables {
     double delta_;
     std::vector<NSL::size_t> sources_;
     bool bridge_ = false, doSign_ = false, single_ = false, single2_ = false;
+    bool phase_ = false;                             // complex weights e^{-i Im S} (attribute phase of the files)
     double theta_ = 0;
     NSL::size_t slice_ = 0;
     torch::Tensor U_, Ut_, Ainv_, QV_, lamV_, probe_, back_, probePositive_;
@@ -154,7 +163,7 @@ class ReducedObservables {
     // the current bin: weighted sums and per-configuration buffers
     std::map<std::string, torch::Tensor> accF_, accB_, accX_, accD_, accEx_, accPP_;
     std::array<torch::Tensor, 3> accEq_;
-    double wsum_ = 0;
+    std::complex<double> wsum_ = 0;
     std::vector<int64_t> ids_;
     std::vector<std::complex<double>> S_;
     std::vector<double> P_, T_, Sg_, res_, SF_, lam_;
@@ -231,6 +240,10 @@ ReducedObservables<Type, LatticeType>::ReducedObservables(LatticeType & lattice,
         throw std::runtime_error(fmt::format("{}: bridge slice {} outside 0..{}", where, slice_, Nt_ - 1));
     }
     doSign_ = out_.exist("config/S_fermion_phi");
+    phase_ = out_.hasAttribute("phase") && attr_<int64_t>(out_, "phase") != 0;
+    if ((out_.getDataSet("weights").getDataType().getClass() == HighFive::DataTypeClass::Compound) != phase_) {
+        throw std::runtime_error(fmt::format("{}: `weights` must be complex exactly when the attribute phase is 1", where));
+    }
 
     // orbitals, classes, probe slices
     const torch::Tensor U = readMatrix_(out_, "orbitals/U");
@@ -293,8 +306,10 @@ void ReducedObservables<Type, LatticeType>::openStage2_(const std::string & stag
     for (int64_t s: attr_<std::vector<int64_t>>(f, "sources")) { sources.push_back(NSL::size_t(s)); }
     if (NSL::size_t(attr_<int64_t>(f, "Nt")) != Nt || NSL::size_t(attr_<int64_t>(f, "Nx")) != Nx
         || NSL::size_t(attr_<int64_t>(f, "bin")) != B_ || sources != sources_
-        || (attr_<int64_t>(f, "bridge") != 0) != bridge_) {
-        throw std::runtime_error(fmt::format("{}: Nt, Nx, bin, sources or the bridge link differ from the stage-1 file", where));
+        || (attr_<int64_t>(f, "bridge") != 0) != bridge_
+        || (f.hasAttribute("phase") && attr_<int64_t>(f, "phase") != 0) != phase_) {
+        throw std::runtime_error(fmt::format("{}: Nt, Nx, bin, sources, the bridge link or the phase differ from the "
+                                             "stage-1 file", where));
     }
     if (bridge_ && (std::abs(attr_<double>(f, "bridge_theta") - theta_) > 1e-12
                     || bridgeSlice_(f.getAttribute("bridge_slice"), where) != slice_)) {
@@ -470,7 +485,8 @@ void ReducedObservables<Type, LatticeType>::writeNonInteracting_(){
 }
 
 template<NSL::Concept::isNumber Type, NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType>
-void ReducedObservables<Type, LatticeType>::stage2Config_(const typename Propagator::Spatial & P, const torch::Tensor & Gtt, double w){
+void ReducedObservables<Type, LatticeType>::stage2Config_(const typename Propagator::Spatial & P, const torch::Tensor & Gtt,
+                                                          const c10::Scalar & w){
     // ppp_reduce2: per source the window projections of G(s + t, s) and G(s, s + t), periodic (products of two
     // propagators), with the contact term G(s, s) - 1 at t = 0; connected exciton and pp matrices averaged over sources
     const int64_t Nt = int64_t(Nt_);
@@ -505,11 +521,11 @@ void ReducedObservables<Type, LatticeType>::stage2Config_(const typename Propaga
         const torch::Tensor D = torch::fft::ifft(torch::fft::fft(o, c10::nullopt, 0).unsqueeze(2)
                                                  * torch::fft::ifft(ob, c10::nullopt, 0).unsqueeze(1), c10::nullopt, 0);
         const torch::Tensor ex = torch::stack({o.mean(0), ob.mean(0)});
-        accX_[e.name] += (w * X.at(e.name)) / Bd;
-        accD_[e.name] += (w * D) / Bd;
-        accEx_[e.name] += (w * ex) / Bd;
+        accX_[e.name] += X.at(e.name).mul(w) / Bd;
+        accD_[e.name] += D.mul(w) / Bd;
+        accEx_[e.name] += ex.mul(w) / Bd;
     }
-    for (const auto & p: pp_) { accPP_[p.path] += (w * PP.at(p.path)) / Bd; }
+    for (const auto & p: pp_) { accPP_[p.path] += PP.at(p.path).mul(w) / Bd; }
 }
 
 template<NSL::Concept::isNumber Type, NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType>
@@ -558,7 +574,7 @@ void ReducedObservables<Type, LatticeType>::add(NSL::size_t cfgID, const NSL::Te
     }
     const int64_t Nt = int64_t(Nt_);
 
-    // propagators of the particle species (the hole species is redundant at mu = 0 on a bipartite lattice)
+    // propagators of the particle species (the hole species is redundant: both spins see the same field and mu)
     const auto P = invM_.compute(phi, NSL::Hubbard::Particle, sources_);
     const OneBody ob = oneBody_(P, sources_);
     const torch::Tensor Fo = project_(ob.F), Bo = project_(ob.B);
@@ -592,7 +608,9 @@ void ReducedObservables<Type, LatticeType>::add(NSL::size_t cfgID, const NSL::Te
 
     // bridge link: Lambda from the generalized density at the bridge slice, or averaged over all slices for the
     // multi-slice bridge (ppp_reduce.bridge_lambda)
-    double w = 1.0, lam = std::numeric_limits<double>::quiet_NaN();
+    // weight: the phase e^{-i Im S} of a complex action, times 1/Lambda with the bridge link
+    std::complex<double> w = phase_ ? std::exp(std::complex<double>(0, -static_cast<std::complex<double>>(S).imag())) : 1.0;
+    double lam = std::numeric_limits<double>::quiet_NaN();
     if (bridge_) {
         const torch::Tensor n = slice_ == allSlices ? 1.0 - torch::diagonal(ob.Gtt, 0, -2, -1)        // (Nt, Nx)
                                                     : 1.0 - torch::diagonal(ob.Gtt[int64_t(slice_)]);  // (Nx)
@@ -600,7 +618,7 @@ void ReducedObservables<Type, LatticeType>::add(NSL::size_t cfgID, const NSL::Te
         const torch::Tensor a = n.mul(c10::Scalar(c10::complex<double>(e.real() - 1, e.imag()))).add(1.0).abs().pow(2);
         const torch::Tensor b = n.mul(c10::Scalar(c10::complex<double>(e.real() - 1, -e.imag()))).add(1.0).abs().pow(2);
         lam = 0.5 * (a + b).mean().template item<double>();
-        w = 1.0 / lam;
+        w /= lam;
         const double dev = ((torch::real(n) - 0.5).abs() / torch::clamp_min(n.abs(), 1.0)).max().template item<double>();
         reNDev_ = std::max(reNDev_, dev);
     }
@@ -634,18 +652,19 @@ void ReducedObservables<Type, LatticeType>::add(NSL::size_t cfgID, const NSL::Te
         for (const auto & p: pp_) { accPP_[p.path] = torch::zeros({Nt, p.a.size(0), p.a.size(0)}, cplx_); }
         wsum_ = 0;
     }
+    const c10::Scalar ws(c10::complex<double>(w.real(), w.imag()));
     for (const std::string & c: classNames_) {
         const torch::Tensor & idx = classIdx_.at(c);
         const torch::Tensor Fc = block_(Fo, idx, idx), Bc = block_(Bo, idx, idx);
-        accF_[c] += w * Fc;
-        accB_[c] += w * Bc;
+        accF_[c] += Fc.mul(ws);
+        accB_[c] += Bc.mul(ws);
         // addition probe A_aa(t) = [F_aa(t) - B_aa(Nt - t)] / 2 (t > 0), F_aa(0) at t = 0; not weighted
         const torch::Tensor dF = torch::real(torch::diagonal(Fc.index_select(0, probe_), 0, 1, 2));
         const torch::Tensor dB = torch::real(torch::diagonal(Bc.index_select(0, back_), 0, 1, 2));
         probes_[c].push_back(torch::where(probePositive_, 0.5 * (dF - dB), dF));
     }
-    for (int k = 0; k < 3; ++k) { accEq_[k] += w * eq[k]; }
-    if (out2_) { stage2Config_(P, ob.Gtt, w); }
+    for (int k = 0; k < 3; ++k) { accEq_[k] += eq[k].mul(ws); }
+    if (out2_) { stage2Config_(P, ob.Gtt, ws); }
     wsum_ += w;
 
     ids_.push_back(int64_t(cfgID));
@@ -730,9 +749,8 @@ void ReducedObservables<Type, LatticeType>::writeStage1_(){
     if (doSign_) { append_(f, "config/S_fermion_phi", SF_.data(), B_, c0); }
     if (bridge_) { append_(f, "config/bridge_lambda", lam_.data(), B_, c0); }
 
-    // per bin: averages of w O over the bin, and of w
-    const double wbin = wsum_ / Bd;
-    append_(f, "weights", &wbin, 1, b0);
+    // per bin: averages of w O over the bin, and of w (complex with a phase)
+    appendWeight_(f, b0);
     for (const std::string & c: classNames_) {
         appendComplex_(f, single_, "onebody/" + c + "/forward", accF_.at(c) / Bd, 1, b0);
         appendComplex_(f, single_, "onebody/" + c + "/backward", accB_.at(c) / Bd, 1, b0);
@@ -762,8 +780,7 @@ void ReducedObservables<Type, LatticeType>::writeStage2_(){
     HighFive::File & f = *out2_;
     const int64_t first = int64_t(binStart_);
     append_(f, "config/first_id", &first, 1, b0);
-    const double wbin = wsum_ / double(B_);
-    append_(f, "weights", &wbin, 1, b0);
+    appendWeight_(f, b0);
     for (const auto & e: exc_) {
         appendComplex_(f, single2_, "exciton/" + e.name + "/connected", accX_.at(e.name), 1, b0);
         appendComplex_(f, single2_, "exciton/" + e.name + "/disconnected", accD_.at(e.name), 1, b0);

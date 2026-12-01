@@ -100,6 +100,13 @@ python python/ppp_geometry.py perylene --bridge-hopping 0.9 ...   # rescale the 
   `fix/spin-projection`.)
   `python/ppp_compare.py` and `python/ppp_autocorr.py` read this layout and the older one
   (`propagator/{particle,hole}/...`, from the former `propagatorChargeBasis`).
+* **Runs at `mu ≠ 0` or with an `offset`**: the action is complex and the HMC samples `e^{-Re S}`.
+  The reductions (`python/ppp_reduce.py`, `python/ppp_reduce2.py`, and `measure_PPP` on the fly)
+  multiply every configuration by its phase `e^{-i Im S}` and store complex `weights`;
+  `python/ppp_analysis.py` forms `<O> = Σ(wO)/Σw` before taking real parts, and the run table of
+  `analysis/ppp_ensemble_analysis.ipynb` gives the average phase `<e^{-i Im S}>`. The hole propagators
+  stay redundant, because both spins see the same field and `mu`. Stage 2 still needs `mu = 0`, and the
+  bridge link needs `mu = 0` and `offset = 0`.
 
 The meta data of an ensemble contains the interaction (`<name>/Meta/PPP/{form,V,...}`).
 

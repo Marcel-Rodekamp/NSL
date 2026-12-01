@@ -121,8 +121,8 @@ int measurePPP(NSL::Parameter & params){
         }
     }
     if (obs.holeRelationDeviation() > 1e-8) {
-        NSL::Logger::warn("particle-hole relation violated by {:.1e} on the first configurations (expected ~1e-12 at mu = 0 "
-            "on a bipartite lattice)", obs.holeRelationDeviation());
+        NSL::Logger::warn("particle-hole relation violated by {:.1e} on the first configurations (expected ~1e-12: both "
+            "spins see the same field and mu)", obs.holeRelationDeviation());
     }
     if (obs.stage2() && obs.contractionDeviation() > 1e-8) {
         NSL::Logger::warn("pair contractions deviate from the general ones by {:.1e} on the first configurations",

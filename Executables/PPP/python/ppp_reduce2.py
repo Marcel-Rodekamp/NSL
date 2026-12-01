@@ -33,12 +33,15 @@ adds it from the stage-1 file of the same chain.
 
 Bridge link (chains generated with `HMC: bridge:`): as in stage 1, every per-configuration quantity is multiplied
 by the weight 1/Lambda before binning, and `weights` holds the bin averages of the weight (all 1 without the bridge
-link); ppp_analysis forms the ratios.
+link); ppp_analysis forms the ratios. Phase (offset != 0): as in stage 1, the weight is e^{-i Im S} and `weights` is
+complex (attrs/phase = 1). Stage 2 still needs mu = 0: its operator bases pair every orbital with its particle-hole
+partner, which exists only there.
 
 Output (plain h5py; b = bin of `--bin` consecutive configurations):
   attrs                                 as in stage 1, plus stage = 2, window_energy, bin, n_bins, contact_terms,
                                         bridge, bridge_theta, bridge_slice
-  weights                               (b,) bin averages of 1/Lambda; the datasets below are bin averages of weight * O
+  weights                               (b,) bin averages of the weight (1/Lambda, e^{-i Im S} or 1, as in stage 1); the
+                                        datasets below are bin averages of weight * O
   orbitals/{U, eps, class, class_names, partner, window}
   config/first_id                       first configuration id of every bin
   exciton/<sector>/pairs                (n, 2) orbital indices (c, v)
@@ -63,7 +66,7 @@ import ppp_ed  # noqa: E402
 import ppp_wick as wick  # noqa: E402
 import ppp_reduce as r1  # noqa: E402
 
-VERSION = 3                     # 2: contact term in the exciton X(0); 3: bridge-link weights
+VERSION = 4                     # 2: contact term in the exciton X(0); 3: bridge-link weights; 4: phase weights
 
 
 def sector_name(names, ca, cb):
@@ -116,15 +119,16 @@ def static_setup(yml, window_energy):
     pos = np.array(sysyml["positions"], float)
     orb = r1.orbital_basis(K, V, pos, mu)
     window, exc, pps, ppt = operator_bases(orb, window_energy)
-    return dict(name=sysyml["name"], Nt=Nt, beta=beta, delta=beta / Nt, Nx=Nx, mu=mu, offset=float(sysyml.get("offset", 0.0)),
-                orb=orb, window=window, exc=exc, pps=pps, ppt=ppt)
+    offset = float(sysyml.get("offset", 0.0))
+    return dict(name=sysyml["name"], Nt=Nt, beta=beta, delta=beta / Nt, Nx=Nx, mu=mu, offset=offset,
+                orb=orb, window=window, exc=exc, pps=pps, ppt=ppt, phase=abs(offset) > 1e-12)
 
 
 def write_static(fo, st, **attrs):
     """The attributes (those of static_setup and `attrs`), orbitals/ and the operator pairs of a stage-2 file"""
     orb = st["orb"]
     fo.attrs.update(dict(name=st["name"], Nt=st["Nt"], beta=st["beta"], delta=st["delta"], Nx=st["Nx"], mu=st["mu"],
-                         stage=2, version=VERSION, contact_terms=1, **attrs))
+                         offset=st["offset"], phase=int(st["phase"]), stage=2, version=VERSION, contact_terms=1, **attrs))
     fo["orbitals/U"], fo["orbitals/eps"], fo["orbitals/class"] = orb["U"], orb["eps"], orb["cls"]
     fo["orbitals/partner"], fo["orbitals/window"] = orb["partner"], st["window"]
     fo["orbitals/class_names"] = np.array(orb["class_names"], dtype="S")
@@ -169,7 +173,7 @@ def write_skeleton(yml_text, yml, out, B=1, single=False, window_energy=1.0, h5i
             return fo.create_dataset(path, (0,) + tuple(shape), dtype, maxshape=(None,) + tuple(shape),
                                      chunks=(chunk,) + tuple(shape))
         grow("config/first_id", (), np.int64, 256)
-        grow("weights", (), float, 256)
+        grow("weights", (), r1.weight_dtype(st), 256)
         for s, pairs in st["exc"].items():
             n = len(pairs)
             grow(f"exciton/{s}/connected", (Nt, n, n), ctype)
@@ -259,7 +263,7 @@ def main(argv=None):
                          precision="single" if args.single else "double",
                          created=datetime.datetime.now().isoformat(timespec="seconds"))
             fo["config/first_id"] = np.array(ids[: nb * B : B])
-            dW = fo.create_dataset("weights", (nb,), float)
+            dW = fo.create_dataset("weights", (nb,), r1.weight_dtype(st))
             wsum = 0.0
 
             dsets = {}
@@ -323,6 +327,8 @@ def main(argv=None):
                         worst["pp"] = max(worst["pp"], abs(Pg - Pf) / abs(Pg))
 
                 w = 1.0 / r1.bridge_lambda(r1.bridge_block(Gtt, bridge[1]), bridge[0])[0] if bridge else 1.0
+                if st["phase"]:
+                    w = w * r1.phase_factor(complex(np.asarray(chain[f"{i}/actVal"][()])))
                 if acc is None:
                     acc = {k: np.zeros_like(v) for k, v in res.items()}
                     wsum = 0.0

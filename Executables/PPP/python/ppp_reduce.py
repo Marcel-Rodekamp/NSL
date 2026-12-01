@@ -26,14 +26,23 @@ Without the bridge every weight is 1 and the stored bins are plain averages, as 
 per configuration, for autocorrelation times. Two-body (exciton, pp, hh) correlators need products of
 propagators of different times and come with stage 2 (ppp_reduce2.py).
 
+Phase (mu != 0 or offset != 0): the action S is complex and the HMC samples e^{-Re S}, so the weight of a
+configuration also holds the phase e^{-i Im S} (Im S from the stored actVal): w = e^{-i Im S} (times 1/Lambda with the
+bridge link, which needs mu = 0 and offset = 0, so the two do not occur together yet). `weights` is then complex and
+<O> = sum_b (w O)_b / sum_b w_b is formed in the analysis before any real part is taken; the bins of w are bin averages
+of the phase, whose mean is the average phase <e^{-i Im S}> of the run. attrs/phase = 1 marks such files. The hole
+species stays redundant: both spins see the same field and mu, so G_h follows from G_p on every configuration
+(ppp_wick.py).
+
 Output (plain h5py; c = configuration index, b = bin index (= c for --bin 1), t = Nt time separations,
 sizes in the attributes):
   attrs                          name, Nt, beta, delta, Nx, mu, sources, n_configs, bin, n_bins, input_h5,
                                  input_yml_text, bridge (0/1), bridge_theta, bridge_slice (int, -1 without the
                                  bridge link, or the string "all" for the multi-slice bridge), ...
                                  (n_configs = n_bins * bin: a remainder is not reduced)
-  weights                        (b,) bin averages of the weight 1/Lambda (all 1 without the bridge link); the
-                                 binned datasets below (onebody, equaltime) are bin averages of weight * O
+  weights                        (b,) bin averages of the weight: 1/Lambda (bridge link), e^{-i Im S} (complex, with
+                                 attrs/phase = 1, at mu != 0 or offset != 0), or 1; the binned datasets below
+                                 (onebody, equaltime) are bin averages of weight * O
   config/bridge_lambda           (c,) Lambda of every configuration (bridge link only)
   lattice/{K, V, positions, sublattice, V_eigenvalues, V_eigenvectors}
   orbitals/U                     (Nx, No) hopping orbitals as columns: symmetry adapted (site permutations that
@@ -87,7 +96,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ppp_ed  # noqa: E402
 import ppp_wick as wick  # noqa: E402
 
-VERSION = 4          # 2: --bin, addition_probe; 3: bridge-link weights; 4: config/S_fermion_phi
+VERSION = 5          # 2: --bin, addition_probe; 3: bridge-link weights; 4: config/S_fermion_phi; 5: phase weights
 
 
 # ----------------------------------------------------------------------------------------------
@@ -373,15 +382,28 @@ def static_setup(yml, n_orbitals=0):
     lamV, QV = np.linalg.eigh(V)
     order = np.argsort(lamV)[::-1]
     do_sign = abs(mu) < 1e-12 and abs(offset) < 1e-12 and orb["sublattice"] is not None
+    phase = abs(mu) > 1e-12 or abs(offset) > 1e-12            # complex action: weights e^{-i Im S}
     return dict(name=sysyml["name"], Nt=Nt, beta=beta, delta=beta / Nt, Nx=Nx, mu=mu, offset=offset, K=K, V=V,
-                pos=pos, orb=orb, keep=keep, classes=classes, lamV=lamV[order], QV=QV[:, order], do_sign=do_sign)
+                pos=pos, orb=orb, keep=keep, classes=classes, lamV=lamV[order], QV=QV[:, order], do_sign=do_sign,
+                phase=phase)
+
+
+def phase_factor(S):
+    """e^{-i Im S}, the phase of the weight e^{-S} of a configuration (S: the stored complex action); reweighting with
+    it turns the ensemble e^{-Re S} sampled by the HMC into e^{-S}"""
+    return complex(np.exp(-1j * np.imag(S)))
+
+
+def weight_dtype(st):
+    """dtype of `weights`: complex for runs with a phase (mu != 0 or offset != 0)"""
+    return complex if st["phase"] else float
 
 
 def write_static(fo, st, **attrs):
     """The attributes (those of static_setup and `attrs`) and the groups lattice/ and orbitals/ of a stage-1 file"""
     orb = st["orb"]
     fo.attrs.update(dict(name=st["name"], Nt=st["Nt"], beta=st["beta"], delta=st["delta"], Nx=st["Nx"], mu=st["mu"],
-                         offset=st["offset"], **attrs))
+                         offset=st["offset"], phase=int(st["phase"]), **attrs))
     fo["lattice/K"], fo["lattice/V"], fo["lattice/positions"] = st["K"], st["V"], st["pos"]
     fo["lattice/V_eigenvalues"], fo["lattice/V_eigenvectors"] = st["lamV"], st["QV"]
     if orb["sublattice"] is not None:
@@ -443,7 +465,7 @@ def write_skeleton(yml_text, yml, out, B=1, single=False, probe_slices="4,8,16,3
             grow("config/S_fermion_phi", (), float)
         if bridge:
             grow("config/bridge_lambda", (), float)
-        grow("weights", (), float)
+        grow("weights", (), weight_dtype(st))
         for c, idx in classes.items():
             m = len(idx)
             fo[f"onebody/{c}/orbitals"] = np.array(idx)
@@ -604,7 +626,7 @@ def main(argv=None):
             dSF = cfg.create_dataset("S_fermion_phi", (nc,), float, fillvalue=np.nan) if do_sign else None
             sf_dev = 0.0                               # max |S - S_gauge - S_fermion_phi| (without the bridge link)
             dLam = cfg.create_dataset("bridge_lambda", (nc,), float) if bridge else None
-            dW = fo.create_dataset("weights", (nb,), float)
+            dW = fo.create_dataset("weights", (nb,), weight_dtype(st))
             re_n_dev, wsum = 0.0, 0.0
             ob, prb = {}, {}
             rtype = np.float32 if args.single else np.float64
@@ -667,10 +689,11 @@ def main(argv=None):
                 F, Bk, Gtt = onebody(gp, sources, Nt)
                 Fo, Bo = project(F), project(Bk)
                 _, ss, qq = wick.equal_time(Gtt)
-                w = 1.0
+                w = phase_factor(dS[n]) if st["phase"] else 1.0
                 if bridge:
                     lam, dev = bridge_lambda(bridge_block(Gtt, bridge[1]), bridge[0])
-                    dLam[n], w, re_n_dev = lam, 1.0 / lam, max(re_n_dev, dev)
+                    dLam[n], re_n_dev = lam, max(re_n_dev, dev)
+                    w = w / lam
                 wsum = w if n % B == 0 else wsum + w
                 cur = {("eq", 0): w * Gtt.mean(axis=0), ("eq", 1): w * ss.mean(axis=0), ("eq", 2): w * qq.mean(axis=0)}
                 for c, idx in classes.items():
@@ -709,6 +732,11 @@ def main(argv=None):
             print("  S_fermion_phi: fermion action at the unshifted field (the HMC's S holds it at phi + c_k)")
         else:
             print(f"  S_fermion_phi vs S - S_gauge of the HMC: max deviation {sf_dev:.1e}")
+    if st["phase"]:
+        with h5py.File(out, "r") as f:
+            ph = np.exp(-1j * f["config/S"][()].imag)
+        print(f"  phase e^(-i Im S) (mu = {mu:g}, offset = {offset:g}): mean {ph.mean().real:.4f} {ph.mean().imag:+.4f}i "
+              f"over {len(ph)} configurations")
     if bridge:
         with h5py.File(out, "r") as f:
             lam = f["config/bridge_lambda"][()]

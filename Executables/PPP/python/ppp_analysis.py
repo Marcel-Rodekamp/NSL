@@ -24,12 +24,20 @@ Bridge link (chains generated with `HMC: bridge:`; src/NSL/MarkovChain/bridgeLin
   function of bin averages (GEVP, fits) need no change. Files without weights (or all weights 1) are returned
   as they are. bridge_check compares <1/Lambda> with 1/<Lambda-operator> (built-in consistency check).
 
+Phase (runs at mu != 0 or with an offset: attrs/phase = 1)
+  The action is complex and the HMC samples e^{-Re S}; the reduced files hold bins of w O with the complex weight
+  w = e^{-i Im S}, and `weights` holds the bins of w. The same pseudo-bins (reweight) give <O> = sum (wO) / sum w;
+  they are complex, and every accessor takes the real part only after the ratio. The exact <O> of a Hermitian O is
+  real: the target ensemble e^{-S} is invariant under Re phi -> -Re phi, which conjugates S and G. phase_summary gives
+  the average phase <e^{-i Im S}> of a run; its relative error sets the cost of the reweighting.
+
 Single-particle correlators (charge basis, orbital basis of ppp_reduce.py, per symmetry class)
   addition  A_ab(t) = <c_a(t) c^+_b(0)>   ~ sum_n e^{-(E_{N+1,n} - E_N) t}   (electron added)
   removal   R_ab(t) = <c^+_a(t) c_b(0)>   ~ sum_n e^{-(E_{N-1,n} - E_N) t}   (electron removed)
   Both use both stored time directions: A(t) = [F(t) - B(Nt-t)]/2, R(t) = [-B(t)^T + F(Nt-t)^T]/2,
   with F(t) = G(s+t, s) and B(t) = G(s, s+t) of ppp_reduce.py. Only the real, symmetric part is kept:
-  the ensemble is invariant under phi -> -phi, which conjugates G, and the orbitals are real.
+  the ensemble is invariant under phi -> -phi (Re phi -> -Re phi with a phase), which conjugates G, and the orbitals
+  are real.
   At mu = 0 on a bipartite lattice, particle-hole conjugation gives, on every configuration,
   R_{v v'}(t) = A_{c c'}(t)^* for the valence orbitals v = (-1)^x c (checked to 1e-14 on the data):
   the removal spectrum of a class is the addition spectrum of the partner class.
@@ -96,13 +104,16 @@ def bridge_slice(v):
 
 
 def reweight(num, w):
-    """pseudo-bins of the reweighted estimator sum_b num_b / sum_b w_b (bridge link).
+    """pseudo-bins of the reweighted estimator sum_b num_b / sum_b w_b (bridge link, phase).
 
     num: (n, ...) bins of weight * O; w: (n,) bins of the weight. With r_(j) = (sum num - num_j) / (sum w - w_j),
     the ratio without bin j, the pseudo-bins p_j = n mean_k r_(k) - (n - 1) r_(j) have leave-one-out means equal to
     r_(j) exactly; their mean, the mean of the r_(j), differs from the full ratio only at second order. num is
-    returned unchanged if every weight is 1."""
-    w = np.asarray(w, float)
+    returned unchanged if every weight is 1. Complex weights (phase) give complex pseudo-bins: take real parts
+    afterwards, never of num before."""
+    w = np.asarray(w)
+    if not np.iscomplexobj(w):
+        w = w.astype(float)
     if np.all(w == 1.0):
         return num
     num = np.asarray(num)
@@ -177,6 +188,7 @@ class Chain:
             self.acceptance = cfg["acceptanceProbability"][d:]
             self.detsign = cfg["detsign"][d:]
             self.has_weights = "weights" in f
+            self.phase = bool(int(a.get("phase", 0)))           # complex weights e^{-i Im S} (mu != 0 or offset)
             self.bridge = (float(a["bridge_theta"]), bridge_slice(a["bridge_slice"])) if int(a.get("bridge", 0)) else None
             self.bridge_lambda = cfg["bridge_lambda"][d:] if "bridge_lambda" in cfg else None
             self.checks = dict(f["checks"].attrs)
@@ -200,7 +212,7 @@ class Chain:
         return f"Chain({self.tag}, {self.n} configurations)"
 
     def weights(self, binsize):
-        """bin averages of the bridge-link weight 1/Lambda, (nbins,); ones without the bridge link"""
+        """bin averages of the weight, (nbins,): 1/Lambda (bridge link), e^{-i Im S} (phase; complex), or ones"""
         r = self.rebin(binsize)
         if not self.has_weights:
             return np.ones(self.nbins_file // r)
@@ -247,16 +259,16 @@ class Chain:
             return addition_removal(g["forward"][()], g["backward"][()])
 
     def equaltime_raw(self, binsize):
-        """binned equal-time G, ss, qq as stored (bins of weight * O; real parts), each (nbins, Nx, Nx)"""
+        """binned equal-time G, ss, qq as stored (bins of weight * O, complex), each (nbins, Nx, Nx)"""
         r = self.rebin(binsize)
         with h5py.File(self.path, "r") as f:
-            return tuple(np.real(_binned_dataset(f[f"equaltime/{k}"], r, self.skip)) for k in ("G", "ss", "qq"))
+            return tuple(_binned_dataset(f[f"equaltime/{k}"], r, self.skip) for k in ("G", "ss", "qq"))
 
     def equaltime(self, binsize):
         """binned equal-time G = <c c^+>, <s_x s_y>, <q_x q_y> (real parts), each (nbins, Nx, Nx) (pseudo-bins of
-        this chain alone with the bridge link)"""
+        this chain alone with the bridge link or a phase)"""
         w = self.weights(binsize)
-        return tuple(reweight(x, w) for x in self.equaltime_raw(binsize))
+        return tuple(np.real(reweight(x, w)) for x in self.equaltime_raw(binsize))
 
 
 class Run:
@@ -271,8 +283,10 @@ class Run:
             assert np.allclose(c.U, c0.U), f"{c.tag}: orbital basis differs from {c0.tag}"
         for c in self.chains[1:]:
             assert c.bridge == c0.bridge, f"{c.tag}: bridge link {c.bridge} differs from {c0.tag} ({c0.bridge})"
+            assert c.phase == c0.phase, f"{c.tag}: phase weights differ from {c0.tag}"
         for k in ("Nt", "Nx", "beta", "delta", "mu", "U", "eps", "orbital_class", "partner", "classes",
-                  "positions", "sublattice", "K", "V", "V_eigenvalues", "yml_text", "has_noninteracting", "bridge"):
+                  "positions", "sublattice", "K", "V", "V_eigenvalues", "yml_text", "has_noninteracting", "bridge",
+                  "phase"):
             setattr(self, k, getattr(c0, k))
         self.label = name
 
@@ -284,7 +298,7 @@ class Run:
         return sum(c.n for c in self.chains)
 
     def weights(self, binsize):
-        """bridge-link weights of all bins (chain order); ones without the bridge link"""
+        """weights of all bins (chain order): 1/Lambda, e^{-i Im S} (phase) or ones, as Chain.weights"""
         return np.concatenate([c.weights(binsize) for c in self.chains])
 
     def onebody(self, cls, binsize):
@@ -296,9 +310,10 @@ class Run:
         return addition_removal(F, B)
 
     def equaltime(self, binsize):
+        """binned equal-time G, <s s>, <q q> of all chains (real parts of the pseudo-bins of the run-wide ratio)"""
         parts = [c.equaltime_raw(binsize) for c in self.chains]
         w = self.weights(binsize)
-        return tuple(reweight(np.concatenate([p[k] for p in parts]), w) for k in range(3))
+        return tuple(np.real(reweight(np.concatenate([p[k] for p in parts]), w)) for k in range(3))
 
     def chain_of_bins(self, binsize):
         return np.concatenate([np.full(c.nbins(binsize), i) for i, c in enumerate(self.chains)])
@@ -388,20 +403,34 @@ def sign_census(chain):
 
 
 def config_weights(chain):
-    """bridge-link weights w = 1/Lambda per configuration, (n,); None without the bridge link"""
-    return None if chain.bridge_lambda is None else 1 / np.asarray(chain.bridge_lambda, float)
+    """weights per configuration, (n,): 1/Lambda (bridge link) times e^{-i Im S} (phase; complex); None if all are 1"""
+    w = None if chain.bridge_lambda is None else 1 / np.asarray(chain.bridge_lambda, float)
+    if chain.phase:
+        ph = np.exp(-1j * np.asarray(chain.S_imag, float))
+        w = ph if w is None else w * ph
+    return w
+
+
+def phase_summary(run, binsize):
+    """average phase <e^{-i Im S}> of a run (all chains; bins of `binsize` configurations): (Re, jackknife error of
+    Re, Im, error of Im, N). The relative error of Re grows like 1/(Re sqrt(N)): the cost of the reweighting."""
+    bins = np.concatenate([bin_mean(np.exp(-1j * np.asarray(c.S_imag, float)), binsize) for c in run.chains])
+    jk = jackknife(bins)
+    return (float(bins.mean().real), float(jk_error(jk.real)), float(bins.mean().imag), float(jk_error(jk.imag)),
+            int(sum(c.n for c in run.chains)))
 
 
 def reweighted_series(x, w):
-    """per-configuration series of a reweighted mean (bridge link): u = R + w (x - R) / mean(w) with
+    """per-configuration series of a reweighted mean (bridge link, phase): u = R + w (x - R) / mean(w) with
     R = sum w x / sum w. The plain mean of u is R exactly, and its fluctuations are those of the ratio estimator
     to first order, so autocorrelation times, bin errors and tails computed from u are those of the reweighted mean.
-    Without weights (w = None) x itself."""
+    Complex weights (phase): the real part of u, whose mean is Re R. Without weights (w = None) x itself."""
     if w is None:
         return np.asarray(x)
-    x, w = np.asarray(x, float), np.asarray(w, float)
+    x, w = np.asarray(x, float), np.asarray(w)
     R = np.sum(w * x) / np.sum(w)
-    return R + w * (x - R) / w.mean()
+    u = R + w * (x - R) / w.mean()
+    return np.real(u) if np.iscomplexobj(u) else u
 
 
 def minus_fraction(chains):
@@ -411,7 +440,7 @@ def minus_fraction(chains):
     num, den = [], []
     for c in chains:
         ok = c.detsign != 0
-        w = config_weights(c)
+        w = None if c.bridge_lambda is None else 1 / np.asarray(c.bridge_lambda, float)   # bridge link only (mu = 0)
         w = np.ones(c.n) if w is None else w
         num.append(np.sum(w[ok] * (c.detsign[ok] < 0)))
         den.append(np.sum(w[ok]))

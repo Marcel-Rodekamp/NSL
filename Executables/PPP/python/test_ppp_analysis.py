@@ -266,6 +266,58 @@ def main(argv):
         summ = pa.bridge_summary(run.chains[0])
         check(res, "bridge_summary: N_eff/N", abs(summ["neff_frac"] - data[0][0].sum() ** 2 / (data[0][0] ** 2).sum() / nbins), 1e-12)
 
+    # phase (mu != 0 or offset): complex weights e^{-i Im S}; real parts only after the ratio
+    numc = rng.normal(1.0, 1.0, (50, 3)) + 1j * rng.normal(0.0, 1.0, (50, 3))
+    wc = np.exp(-1j * rng.normal(0.0, 1.0, 50))
+    Pc = pa.reweight(numc, wc)
+    loo_c = (numc.sum(0)[None] - numc) / (wc.sum() - wc)[:, None]
+    check(res, "reweight (complex weights): leave-one-out means = leave-one-out ratios",
+          np.abs(pa.jackknife(Pc) - loo_c).max(), 1e-12)
+    with tempfile.TemporaryDirectory() as tmp:
+        nbins, nx = 40, 2
+        data = []
+        for k in range(2):
+            path1 = os.path.join(tmp, f"r_c0{k}.h5")
+            imS = rng.normal(0.0, 1.0, nbins)                            # one configuration per bin
+            wk = np.exp(-1j * imS)
+            O = rng.normal(size=(nbins, nx, nx)) + 1j * rng.normal(size=(nbins, nx, nx))
+            data.append((wk, O))
+            with h5py.File(path1, "w") as f:
+                f.attrs.update(dict(name="r", Nt=4, Nx=nx, beta=1.0, delta=0.25, mu=0.5, sources=[0], bin=1,
+                                    n_bins=nbins, n_configs=nbins, input_yml_text="", bridge=0, phase=1))
+                for q in ("K", "V", "positions", "V_eigenvalues"):
+                    f[f"lattice/{q}"] = np.eye(nx)
+                f["orbitals/U"], f["orbitals/eps"], f["orbitals/partner"] = np.eye(nx), [-1.0, 1.0], [-1, -1]
+                f["orbitals/class_names"], f["orbitals/class"] = np.array([b"all"]), [0, 0]
+                f["onebody/all/orbitals"] = [0, 1]
+                f["onebody/all/forward"] = f["onebody/all/backward"] = np.zeros((nbins, 4, nx, nx), complex)
+                for q in ("id", "S_gauge", "acceptanceProbability", "detsign"):
+                    f[f"config/{q}"] = np.zeros(nbins)
+                f["config/S"] = 1.0 + 1j * imS
+                f["config/field_modes"] = np.zeros((nbins, nx))
+                f["weights"] = wk
+                for q in ("G", "ss", "qq"):
+                    f[f"equaltime/{q}"] = wk[:, None, None] * O
+                f.create_group("checks")
+        W = np.concatenate([d[0] for d in data])
+        WO = np.concatenate([d[0][:, None, None] * d[1] for d in data])
+        run = pa.load_runs(tmp)["r"]
+        ss = run.equaltime(1)[1]
+        loo_ss = np.real((WO.sum(0)[None] - WO) / (W.sum() - W)[:, None, None])
+        check(res, "phase: Run.equaltime jackknife = real parts of the leave-one-out complex ratios",
+              np.abs(pa.jackknife(ss) - loo_ss).max(), 1e-12)
+        wrong = np.real(WO).sum(0) / np.real(W).sum()                     # real parts taken too early
+        check(res, "phase: the test detects real parts taken before the ratio",
+              float(np.abs(ss.mean(0) - wrong).max() < 1e-3), 0.5)
+        ph = pa.phase_summary(run, 1)
+        check(res, "phase_summary: mean of e^{-i Im S}", abs(ph[0] + 1j * ph[2] - W.mean()), 1e-12)
+        cw = pa.config_weights(run.chains[0])
+        check(res, "config_weights: e^{-i Im S} per configuration", np.abs(cw - data[0][0]).max(), 1e-12)
+        xs = rng.normal(1.0, 0.5, nbins)
+        u = pa.reweighted_series(xs, cw)
+        check(res, "reweighted_series (complex weights): real, mean = Re sum w x / sum w",
+              float(np.iscomplexobj(u)) + abs(u.mean() - np.real(np.sum(cw * xs) / np.sum(cw))), 1e-12)
+
     # reweighted per-configuration series: mean = ratio, bin error = delta-method error of the ratio
     xs, ws = rng.normal(1.0, 0.5, 20000), rng.uniform(0.1, 2.0, 20000)
     u = pa.reweighted_series(xs, ws)
