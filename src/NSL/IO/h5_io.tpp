@@ -15,6 +15,17 @@ namespace NSL {
 
 using HighFive::File;
 
+namespace IO_detail {
+//! HDF5 is initialized while the program starts, before any HighFive object exists.
+/*! HDF5 registers its exit handler (H5_term_library, via atexit) when it is initialized, and the handlers and the
+ *  destructors of static objects run in the reverse order of their registration. Initialized first, HDF5 is closed
+ *  last, after the static HighFive objects (the default property list of HighFive::PropertyListBase::Default()) are
+ *  destroyed. Otherwise their destructors call H5Iis_valid on a closed library, which crashes with HDF5 >= 2.0
+ *  (segfault at the end of every program and test that used HDF5: HighFive 2.7.1 with Homebrew's HDF5 2.3.0). Every
+ *  translation unit that includes NSL's IO defines this variable, so it covers executables and tests alike. */
+[[maybe_unused]] inline const bool hdf5InitializedFirst = (H5open() >= 0);
+}
+
 class H5IO {
     public:
         H5IO(std::string h5file) :
