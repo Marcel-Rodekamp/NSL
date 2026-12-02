@@ -184,6 +184,40 @@ def main(argv):
         worst_all = max(worst_all, abs(lam_all / ratios.mean() - 1))
         worst_re = max(worst_re, dev, dev_all)
     check(res, "bridge_lambda = mean determinant ratio (NSL convention)", worst, 1e-10)
+
+    # complex action (mu, imaginary mu, offset): target_phase = e^{-i Im S} from both determinants and the gauge action
+    # (any lattice), and bridge_lambda = mean |det M_p(z + c_k)|^2 / |det M_p(z)|^2 with complex n (4-site ring)
+    worst_ph, worst_cl, worst_bound = 0.0, 0.0, np.inf
+    Kn = Kc.copy()
+    Kn[0, 2] = Kn[2, 0] = 0.7                                                  # non-bipartite
+    for K_, label in ((Kc, "ring"), (Kn, "non-bipartite")):
+        for mu_, mui, off in ((0.8, 0.0, 0.1), (0.0, 0.6, 0.0), (0.5, 0.3, 0.05)):
+            Vm = 4.0 * np.eye(Nx) + 0.5 * (np.ones((Nx, Nx)) - np.eye(Nx))
+            st_ = dict(delta=delta_b, V=Vm, mu=mu_, mu_imag=mui, K=K_)
+            z = rng.normal(0, 1.0, (Nt_b, Nx)) + 1j * off
+            ze = z - 1j * delta_b * (mu_ + 1j * mui)
+            lp = np.linalg.slogdet(ppp_ed.fermion_matrix(K_, ze, delta_b, "particle"))
+            lh = np.linalg.slogdet(ppp_ed.fermion_matrix(K_, ze, delta_b, "hole"))
+            S = 0.5 * np.einsum("tx,xy,ty->", z, np.linalg.inv(delta_b * Vm), z) - (lp[1] + np.log(lp[0]) + lh[1] + np.log(lh[0]))
+            worst_ph = max(worst_ph, abs(np.angle(ppp_reduce.target_phase(st_, z) / np.exp(-1j * S.imag))))
+            if label == "ring":
+                M = ppp_ed.fermion_matrix(K_, ze, delta_b, "particle")
+                Ginv = np.linalg.inv(M).reshape(Nt_b, Nx, Nt_b, Nx)
+                Gtt = np.stack([Ginv[t, :, t, :] for t in range(Nt_b)])
+                lam, _ = ppp_reduce.bridge_lambda(ppp_reduce.bridge_block(Gtt, ppp_reduce.ALL_SLICES), theta)
+                ld = np.linalg.slogdet(M)[1]
+                rat = []
+                for t in range(Nt_b):
+                    for i in range(Nx):
+                        for x in (1, -1):
+                            zs = ze.copy()
+                            zs[t, i] += theta * x
+                            rat.append(np.exp(2 * (np.linalg.slogdet(ppp_ed.fermion_matrix(K_, zs, delta_b, "particle"))[1] - ld)))
+                worst_cl = max(worst_cl, abs(lam / np.mean(rat) - 1))
+                worst_bound = min(worst_bound, lam / np.cos(theta / 2) ** 2)
+    check(res, "target_phase = e^{-i Im S} from both determinants (mu, imaginary mu, offset; any lattice)", worst_ph, 1e-10)
+    check(res, "bridge_lambda at a complex field = mean determinant ratio", worst_cl, 1e-10)
+    check(res, "bridge_lambda at a complex field >= cos^2(theta/2)", float(worst_bound < 1 - 1e-12), 0.5)
     check(res, "bridge_lambda, all slices = mean of all 2 Nx Nt determinant ratios", worst_all, 1e-10)
     check(res, "bridge: Re n = 1/2 (open chain, mu = 0)", worst_re, 1e-12)
     yml_all = {"HMC": {"bridge": {"theta": 1.0, "slice": "all"}}}

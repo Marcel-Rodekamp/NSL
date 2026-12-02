@@ -27,8 +27,10 @@ per configuration, for autocorrelation times. Two-body (exciton, pp, hh) correla
 propagators of different times and come with stage 2 (ppp_reduce2.py).
 
 Phase (mu != 0 or offset != 0): the action S is complex and the HMC samples e^{-Re S}, so the weight of a
-configuration also holds the phase e^{-i Im S} (Im S from the stored actVal): w = e^{-i Im S} (times 1/Lambda with the
-bridge link, which needs mu = 0 and offset = 0, so the two do not occur together yet). `weights` is then complex and
+configuration also holds the phase e^{-i Im S} (Im S from the stored actVal): w = e^{-i Im S}. With the bridge link
+w = e^{-i Im S} / Lambda, where the stored action belongs to the shifted field, so the phase is computed from the
+configuration's own field z (target_phase: from det M_p(z), using det M_h = e^{-i sum z_eff} det M_p); runs without
+the bridge check that formula against the stored action (checks/attrs/phase_formula_max_dev). `weights` is then complex and
 <O> = sum_b (w O)_b / sum_b w_b is formed in the analysis before any real part is taken; the bins of w are bin averages
 of the phase, whose mean is the average phase <e^{-i Im S}> of the run. attrs/phase = 1 marks such files. The hole
 species stays redundant: both spins see the same field and mu, so G_h follows from G_p on every configuration
@@ -98,7 +100,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ppp_ed  # noqa: E402
 import ppp_wick as wick  # noqa: E402
 
-VERSION = 5          # 2: --bin, addition_probe; 3: bridge-link weights; 4: config/S_fermion_phi; 5: phase weights
+VERSION = 6          # 2: --bin, addition_probe; 3: bridge-link weights; 4: config/S_fermion_phi; 5: phase weights;
+                     # 6: bridge link with a phase
 
 
 # ----------------------------------------------------------------------------------------------
@@ -397,6 +400,20 @@ def phase_factor(S):
     return complex(np.exp(-1j * np.imag(S)))
 
 
+def target_phase(st, phi, eK=None):
+    """e^{-i Im S} of a configuration at its own (unshifted) complex field z = phi (real field + i offset), from the
+    determinants instead of the stored action (with the bridge link the stored action belongs to the shifted field).
+    Both spins see the same field and mu, so with z_eff = z - i delta mu (mu complex: mu + i mu_imag; NSL's particle
+    factor e^{i z + delta mu} = e^{i z_eff}) the hole determinant is det M_h = e^{-i sum z_eff} det M_p(z_eff), and
+        Im S = sum_t Re(z_t).(delta V)^-1.Im(z_t) - 2 arg det M_p(z_eff) + sum Re(z_eff)   (mod 2 pi)."""
+    z = np.asarray(phi, complex)
+    Ainv = np.linalg.inv(st["delta"] * st["V"])
+    z_eff = z - 1j * st["delta"] * (st["mu"] + 1j * st.get("mu_imag", 0.0))
+    imS = (np.einsum("tx,xy,ty->", z.real, Ainv, z.imag) - 2 * np.imag(logdet_particle(st["K"], z_eff, st["delta"], eK))
+           + np.sum(z_eff.real))
+    return complex(np.exp(-1j * imS))
+
+
 def weight_dtype(st):
     """dtype of `weights`: complex for runs with a phase (mu != 0 or offset != 0)"""
     return complex if st["phase"] else float
@@ -439,8 +456,8 @@ def write_skeleton(yml_text, yml, out, B=1, single=False, probe_slices="4,8,16,3
     meas = yml.get("measurements") or {}
     sources = source_times(Nt, int(meas.get("Number Time Sources", 1)))
     bridge = bridge_settings(yml, None, warn=False)
-    if bridge is not None and not st["do_sign"]:
-        raise SystemExit("the bridge link needs mu = 0, offset = 0 and a bipartite lattice")
+    if bridge is not None and st["orb"]["sublattice"] is None:
+        raise SystemExit("the bridge link needs a bipartite lattice")
     probe = np.array(sorted({int(x) for x in probe_slices.split(",") if x.strip() and 0 <= int(x) < Nt}), int)
     ctype = np.complex64 if single else np.complex128
     rtype = np.float32 if single else np.float64
@@ -482,7 +499,8 @@ def write_skeleton(yml_text, yml, out, B=1, single=False, probe_slices="4,8,16,3
         chk.attrs["hole_relation_max_dev"] = 0.0
         chk.attrs["hole_relation_configs"] = 0
         chk.attrs["detsign_max_residual"] = 0.0 if st["do_sign"] else np.nan
-        chk.attrs["bridge_re_n_max_dev"] = 0.0 if bridge else np.nan
+        chk.attrs["bridge_re_n_max_dev"] = 0.0 if bridge and not st["phase"] else np.nan
+        chk.attrs["phase_formula_max_dev"] = 0.0 if st["phase"] and not bridge else np.nan
         chk.attrs["S_fermion_phi_max_dev"] = 0.0 if st["do_sign"] and not bridge else np.nan
     os.replace(tmp, out)
     print(f"wrote the empty stage-1 file {out}: {st['name']}, Nt = {Nt}, Nx = {Nx}, sources {sources}, bins of {B}, "
@@ -599,8 +617,8 @@ def main(argv=None):
         sources = sources_of(chain[f"{ids[0]}/propagator/spatial/particle"])
         nc = len(ids)
         bridge = bridge_settings(yml, fin.get(f"{name}/Meta/bridge"))
-        if bridge is not None and not do_sign:
-            raise SystemExit("the bridge link needs mu = 0, offset = 0 and a bipartite lattice")
+        if bridge is not None and orb["sublattice"] is None:
+            raise SystemExit("the bridge link needs a bipartite lattice")
         probe = np.array(sorted({int(x) for x in args.probe_slices.split(",") if x.strip() and 0 <= int(x) < Nt}), int)
         print(f"{h5in}: {name}, Nt = {Nt}, Nx = {Nx}, {nc} configurations"
               f"{f' in {nb} bins of {B}' if B > 1 else ''}, sources {sources}, "
@@ -630,7 +648,7 @@ def main(argv=None):
             sf_dev = 0.0                               # max |S - S_gauge - S_fermion_phi| (without the bridge link)
             dLam = cfg.create_dataset("bridge_lambda", (nc,), float) if bridge else None
             dW = fo.create_dataset("weights", (nb,), weight_dtype(st))
-            re_n_dev, wsum = 0.0, 0.0
+            re_n_dev, wsum, phase_dev = 0.0, 0.0, 0.0
             ob, prb = {}, {}
             rtype = np.float32 if args.single else np.float64
             for c, idx in classes.items():
@@ -692,10 +710,19 @@ def main(argv=None):
                 F, Bk, Gtt = onebody(gp, sources, Nt)
                 Fo, Bo = project(F), project(Bk)
                 _, ss, qq = wick.equal_time(Gtt)
-                w = phase_factor(dS[n]) if st["phase"] else 1.0
+                w = 1.0
+                if st["phase"]:
+                    if bridge:                      # the stored action belongs to the shifted field
+                        w = target_phase(st, phi, eK)
+                    else:
+                        w = phase_factor(dS[n])
+                        if n < args.check_hole:     # the formula of target_phase against the stored action
+                            phase_dev = max(phase_dev, abs(np.angle(target_phase(st, phi, eK) / w)))
                 if bridge:
                     lam, dev = bridge_lambda(bridge_block(Gtt, bridge[1]), bridge[0])
-                    dLam[n], re_n_dev = lam, max(re_n_dev, dev)
+                    dLam[n] = lam
+                    if not st["phase"]:             # Re n = 1/2 holds only for a real action
+                        re_n_dev = max(re_n_dev, dev)
                     w = w / lam
                 wsum = w if n % B == 0 else wsum + w
                 cur = {("eq", 0): w * Gtt.mean(axis=0), ("eq", 1): w * ss.mean(axis=0), ("eq", 2): w * qq.mean(axis=0)}
@@ -721,7 +748,8 @@ def main(argv=None):
             chk.attrs["hole_relation_max_dev"] = hole_dev
             chk.attrs["hole_relation_configs"] = min(args.check_hole, nc)
             chk.attrs["detsign_max_residual"] = float(np.max(dRes[()])) if do_sign else np.nan
-            chk.attrs["bridge_re_n_max_dev"] = re_n_dev if bridge else np.nan
+            chk.attrs["bridge_re_n_max_dev"] = re_n_dev if bridge and not st["phase"] else np.nan
+            chk.attrs["phase_formula_max_dev"] = phase_dev if st["phase"] and not bridge else np.nan
             chk.attrs["S_fermion_phi_max_dev"] = sf_dev if do_sign and not bridge else np.nan
     os.replace(tmp, out)
     size = os.path.getsize(out) / 2**20
@@ -738,8 +766,9 @@ def main(argv=None):
     if st["phase"]:
         with h5py.File(out, "r") as f:
             ph = np.exp(-1j * f["config/S"][()].imag)
-        print(f"  phase e^(-i Im S) (mu = {mu:g}, offset = {offset:g}): mean {ph.mean().real:.4f} {ph.mean().imag:+.4f}i "
-              f"over {len(ph)} configurations")
+        print(f"  phase e^(-i Im S) (mu = {mu:g}, offset = {offset:g}): mean of the stored action's {ph.mean().real:.4f} "
+              f"{ph.mean().imag:+.4f}i over {len(ph)} configurations"
+              + ("" if bridge else f"; target_phase vs stored action (first configurations): max {phase_dev:.1e} rad"))
     if bridge:
         with h5py.File(out, "r") as f:
             lam = f["config/bridge_lambda"][()]

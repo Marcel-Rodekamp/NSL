@@ -477,6 +477,8 @@ def bridge_check(run, binsize):
     Multi-slice bridge (slice "all"): no check. Lambda_all of a configuration is Lambda-op evaluated with its
     local moment averaged over all slices, which is what the equal-time data hold, so the two agree identically
     (for every theta); compare <1/Lambda> with 1/<s^2> from elsewhere (exact, or another ensemble)."""
+    if run.phase:                           # the identity needs Lambda-op of a real action (mu = 0, real field)
+        return (np.nan, np.nan), (np.nan, np.nan)
     theta = run.bridge[0]
     w = run.weights(binsize)
     direct = (float(w.mean()), float(w.std(ddof=1) / np.sqrt(len(w))))

@@ -26,8 +26,8 @@
  *   `Leapfrog: Nmd` (or the autotuned value) is the number of steps: Nmd+1 fermion
  *   force evaluations per trajectory for the leapfrog, Nmd for Fourier acceleration.
  *
- *  Bridge link (optional; mu = 0, bipartite lattice): `HMC: bridge: {theta: 1.5707963, slice: 0}` samples with
- *  a weight without the zeros of det M_p, which makes the variance of observables quadratic in the propagator
+ *  Bridge link (optional; bipartite lattice; also at mu != 0 or with an offset):
+ *  `HMC: bridge: {theta: 1.5707963, slice: 0}` samples with a weight without the zeros of det M_p, which makes the variance of observables quadratic in the propagator
  *  (equal-time correlations, two-body correlators) finite; every measurement must then be reweighted by
  *  1/Lambda, computed from the equal-time propagator at the bridge slice (src/NSL/MarkovChain/bridgeLink.tpp).
  *  `slice: all` is the multi-slice bridge (the bridge averaged over all time slices, Lambda from the equal-time
@@ -244,12 +244,19 @@ static int runPPP(int argc, char* argv[]){
         if (b["slice"]) {
             slice = b["slice"].as<std::string>() == "all" ? BridgeType::AllSlices : b["slice"].as<NSL::size_t>();
         }
-        const NSL::complex<double> mu = params["mu"].to<NSL::complex<double>>();
-        if (!lattice.bipartite() || mu.real() != 0.0 || mu.imag() != 0.0 || params["offset"].to<double>() != 0.0) {
-            throw std::runtime_error("`HMC: bridge` needs a bipartite lattice, mu = 0 (no `imaginary mu`) and offset = 0 "
-                                     "(there |det M_p|^2 is the sign-free fermion weight)");
+        if (!lattice.bipartite()) {
+            throw std::runtime_error("`HMC: bridge` needs a bipartite lattice");
         }
         bridge.emplace(S_fermion, params["Nt"].to<NSL::size_t>(), params["Nx"].to<NSL::size_t>(), theta, slice);
+        // mu != 0, an imaginary mu or an offset: the bridge ratios from the complex density (bridgeLink.tpp); the
+        // analysis reweights by 1/Lambda and by the phase of the unshifted field
+        const NSL::complex<double> mu = params["mu"].to<NSL::complex<double>>();
+        const bool complexAction = mu.real() != 0.0 || mu.imag() != 0.0 || params["offset"].to<double>() != 0.0;
+        bridge->setComplexAction(complexAction);
+        if (complexAction) {
+            NSL::Logger::info("Bridge link with a complex action (mu = {} + {} i, offset {}): ratios from the complex density",
+                              mu.real(), mu.imag(), params["offset"].to<double>());
+        }
         params["bridge theta"] = theta;
         params["bridge slice"] = sliceName(slice);
         NSL::Logger::info("Bridge link: theta = {}, time slice {}; reweight measurements by 1/Lambda", theta,

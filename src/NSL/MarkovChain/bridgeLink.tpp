@@ -53,8 +53,18 @@
  *  det M_p, where y ~ 1/det, Lambda grows like 1/det^2: O/Lambda stays bounded for O up to quadratic in the
  *  propagator. theta in (0, pi); pi/2 by default.
  *
- *  Requirements: charge basis (HubbardExp), mu = 0, bipartite lattice, real field (offset 0): there
- *  |det M_p|^2 is the full fermion weight and every R_k is non-negative. Element access is on the CPU.
+ *  Complex action (mu != 0, an imaginary mu, or an offset: setComplexAction(true)): both spins see the same field
+ *  and mu, so det M_h = (a phase) e^{-eps Nt Nx} det M_p for every field (eps = delta mu - offset), and the sampled
+ *  weight |det M_p det M_h| e^{-Re S_g} is again |det M_p|^2 e^{-Re S_g} up to a constant. The ratios keep their
+ *  form, R_{i,x} = |1 + (e^{i theta x} - 1) n_i|^2, but n is now a general complex number: with S_F = -log det M_p
+ *  - log det M_h = -2 log det M_p + i sum phi + const, dS_F/dphi_{t,x} = i (1 - 2 n_x(t)), so
+ *      n = (1 + i dS_F/dphi) / 2   (complex derivative of the complex action at the field phi + i offset).
+ *  The bound needs no Re n = 1/2: for any complex n, (R_{i,+} + R_{i,-}) / 2 = 1 + 2 Re(a) Re(n) + |a|^2 |n|^2
+ *  with a = e^{i theta} - 1 is at least 1 - Re(a)^2 / |a|^2 = cos^2(theta/2). So 1/Lambda <= 1/cos^2(theta/2)
+ *  holds as at mu = 0. The analysis reweights by 1/Lambda and by the phase e^{-i Im S} of the unshifted field.
+ *
+ *  Requirements: charge basis (HubbardExp), bipartite lattice. Without setComplexAction(true) also mu = 0 and a
+ *  real field (offset 0), where the ratios use Re n = 1/2 as above. Element access is on the CPU.
  */
 
 #include "Tensor/Factory/like.tpp"
@@ -63,6 +73,7 @@
 #include "logger.hpp"
 
 #include <cmath>
+#include <complex>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -106,10 +117,16 @@ class BridgeLink {
     NSL::size_t termSite(NSL::size_t k) const { return (k / 2) % Nx_; }
     double termSign(NSL::size_t k) const { return (k % 2) ? -1. : 1.; }
 
+    //! for a complex action (mu != 0, an imaginary mu or an offset): the ratios from the complex n (see the file
+    //! documentation). Without it, the ratios use Re n = 1/2 (mu = 0, real field), as before.
+    void setComplexAction(bool on) { complexAction_ = on; }
+    bool complexAction() const { return complexAction_; }
+
     //! bridge ratios R_k = |det M_p(phi + c_k)|^2 / |det M_p(phi)|^2 of every term k at the configuration phi
     std::vector<double> ratios(const NSL::Tensor<Type> & phi) {
-        // y = 1/2 dS_F/dphi = Im n at every (t, x), as a contiguous double array on the CPU
         const torch::Tensor dS = action_->grad(phi).begin()->second;
+        if (complexAction_) { return complexRatios_(dS); }
+        // y = 1/2 dS_F/dphi = Im n at every (t, x), as a contiguous double array on the CPU
         const torch::Tensor y = (0.5 * torch::real(dS)).to(torch::kCPU, torch::kDouble).contiguous();
         const double * yp = y.data_ptr<double>();
         const double c = std::cos(theta_ / 2), s = std::sin(theta_ / 2);
@@ -161,7 +178,27 @@ class BridgeLink {
     bool allSlices() const { return slice_ == AllSlices; }
 
     private:
+    //! R_{t,i,+-} = |1 + (e^{+-i theta} - 1) n_i(t)|^2 with n = (1 + i dS_F/dphi) / 2 (complex action)
+    std::vector<double> complexRatios_(const torch::Tensor & dS) const {
+        const torch::Tensor d = dS.to(torch::kCPU, torch::kComplexDouble).contiguous();
+        const c10::complex<double> * dp = d.data_ptr<c10::complex<double>>();
+        const std::complex<double> ap(std::cos(theta_) - 1, std::sin(theta_)), am(std::cos(theta_) - 1, -std::sin(theta_));
+        const std::complex<double> I(0, 1);
+        const NSL::size_t t0 = allSlices() ? 0 : slice_, nt = allSlices() ? Nt_ : 1;
+        std::vector<double> R(2 * Nx_ * nt);
+        for (NSL::size_t t = 0; t < nt; ++t) {
+            for (NSL::size_t i = 0; i < Nx_; ++i) {
+                const c10::complex<double> g = dp[(t0 + t) * Nx_ + i];
+                const std::complex<double> n = 0.5 * (1.0 + I * std::complex<double>(g.real(), g.imag()));
+                R[2 * (t * Nx_ + i)]     = std::norm(1.0 + ap * n);   // x = +1
+                R[2 * (t * Nx_ + i) + 1] = std::norm(1.0 + am * n);   // x = -1
+            }
+        }
+        return R;
+    }
+
     double theta_;
+    bool complexAction_ = false;
     NSL::size_t slice_;
     NSL::size_t Nt_;
     NSL::size_t Nx_;

@@ -174,3 +174,52 @@ TEST_CASE("BridgeLink: all time slices", "[MarkovChain,bridge]") {
         REQUIRE(std::abs(count[k] - draws * p) <= 5 * sigma + 1);
     }
 }
+
+// Complex action (mu != 0 and an offset, setComplexAction(true)): the field phi + i alpha is complex and the ratios
+// come from the complex density n = (1 + i dS_F/dphi) / 2.
+//  - R_k equals the determinant ratio |det M_p(phi + c_k)|^2 / |det M_p(phi)|^2 = exp(-Re(S_F(phi + c_k) - S_F(phi)))
+//    (the hole determinant is a phase times a constant times det M_p, so Re S_F changes by the particle part twice);
+//  - Lambda >= cos^2(theta/2) without Re n = 1/2; single slice and all slices.
+TEST_CASE("BridgeLink: complex action (mu and an offset)", "[MarkovChain,bridge]") {
+    typedef NSL::complex<double> Type;
+    const NSL::size_t Nt = 8, Nx = 4;
+    NSL::Lattice::Ring<Type> lattice(Nx);
+    NSL::Parameter params;
+    params["beta"] = Type(2.);
+    params["U"] = Type(4.);
+    params["mu"] = 0.7;
+    params["Nt"] = Nt;
+
+    using FermionAction = NSL::Action::HubbardFermionAction<Type, decltype(lattice),
+                                                             NSL::FermionMatrix::HubbardExp<Type, decltype(lattice)>>;
+    using Bridge = NSL::MCMC::BridgeLink<Type, FermionAction>;
+    FermionAction S_all(lattice, params), S_one(lattice, params), unshifted(lattice, params);
+    const double theta = M_PI / 2, alpha = 0.06;
+    Bridge all(S_all, Nt, Nx, theta, Bridge::AllSlices), one(S_one, Nt, Nx, theta, 2);
+    all.setComplexAction(true);
+    one.setComplexAction(true);
+    REQUIRE(all.complexAction());
+
+    for (int sample = 0; sample < 3; ++sample) {
+        NSL::Tensor<Type> phi(Nt, Nx);
+        phi.randn();
+        phi.imag() = 0;
+        phi *= std::sqrt(2. / Nt * 4.);
+        phi.imag() = alpha;                                       // the offset: phi + i alpha
+        const double S0 = NSL::real(unshifted.eval(phi));
+        for (Bridge * b : {&all, &one}) {
+            const std::vector<double> R = b->ratios(phi);
+            double mean = 0;
+            for (NSL::size_t k = 0; k < R.size(); ++k) {
+                NSL::Tensor<Type> p(phi, true);
+                p(b->termSlice(k), b->termSite(k)) += Type(theta * b->termSign(k));
+                const double ratio = std::exp(-(NSL::real(unshifted.eval(p)) - S0));
+                INFO("sample " << sample << (b->allSlices() ? ", all slices" : ", slice 2") << ", k = " << k
+                     << ": R = " << R[k] << ", determinant ratio = " << ratio);
+                REQUIRE(std::abs(R[k] - ratio) <= 1e-8 * ratio);
+                mean += R[k] / R.size();
+            }
+            REQUIRE(mean >= std::cos(theta / 2) * std::cos(theta / 2) * (1 - 1e-12));
+        }
+    }
+}

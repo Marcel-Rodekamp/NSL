@@ -66,7 +66,8 @@ import ppp_ed  # noqa: E402
 import ppp_wick as wick  # noqa: E402
 import ppp_reduce as r1  # noqa: E402
 
-VERSION = 4                     # 2: contact term in the exciton X(0); 3: bridge-link weights; 4: phase weights
+VERSION = 5                     # 2: contact term in the exciton X(0); 3: bridge-link weights; 4: phase weights;
+                                # 5: bridge link with a phase
 
 
 def sector_name(names, ca, cb):
@@ -158,8 +159,6 @@ def write_skeleton(yml_text, yml, out, B=1, single=False, window_energy=1.0, h5i
     meas = yml.get("measurements") or {}
     sources = r1.source_times(Nt, int(meas.get("Number Time Sources", 1)))
     bridge = r1.bridge_settings(yml, None, warn=False)
-    if bridge is not None and abs(st["offset"]) > 1e-12:
-        raise SystemExit("the bridge link needs offset = 0")
     ctype = np.complex64 if single else np.complex128
     h5in = h5in or yml["fileIO"]["h5file"]
     tmp = out + ".tmp"
@@ -227,6 +226,7 @@ def main(argv=None):
         return write_skeleton(yml_text, yml, out, max(1, args.bin), args.single, args.window_energy, h5in, args.yml)
 
     st = static_setup(yml, args.window_energy)
+    st1 = r1.static_setup(yml)                  # lattice, V and mu for the phase of the unshifted field
     name, Nt, beta, delta, Nx, mu = (st[k] for k in ("name", "Nt", "beta", "delta", "Nx", "mu"))
     orb, window, exc, pps, ppt = (st[k] for k in ("orb", "window", "exc", "pps", "ppt"))
     U = orb["U"]
@@ -248,8 +248,6 @@ def main(argv=None):
             raise SystemExit(f"fewer than {B} measured configurations in {h5in}")
         sources = r1.sources_of(chain[f"{ids[0]}/propagator/spatial/particle"])
         bridge = r1.bridge_settings(yml, fin.get(f"{name}/Meta/bridge"))
-        if bridge is not None and abs(float(sysyml.get("offset", 0.0))) > 1e-12:
-            raise SystemExit("the bridge link needs offset = 0")
         print(f"{h5in}: {name}, {len(ids)} configurations -> {nb} bins of {B}; window {len(window)} orbitals "
               f"(|eps| <= {args.window_energy}); exciton sectors "
               f"{', '.join(f'{k} ({len(v)})' for k, v in exc.items())}; pp singlet {sum(map(len, pps.values()))}, "
@@ -329,8 +327,9 @@ def main(argv=None):
                         worst["pp"] = max(worst["pp"], abs(Pg - Pf) / abs(Pg))
 
                 w = 1.0 / r1.bridge_lambda(r1.bridge_block(Gtt, bridge[1]), bridge[0])[0] if bridge else 1.0
-                if st["phase"]:
-                    w = w * r1.phase_factor(complex(np.asarray(chain[f"{i}/actVal"][()])))
+                if st["phase"]:                     # with the bridge, the phase of the unshifted field (stage 1)
+                    w = w * (r1.target_phase(st1, r1.read_tensor(chain[f"{i}/phi"])) if bridge
+                             else r1.phase_factor(complex(np.asarray(chain[f"{i}/actVal"][()]))))
                 if acc is None:
                     acc = {k: np.zeros_like(v) for k, v in res.items()}
                     wsum = 0.0

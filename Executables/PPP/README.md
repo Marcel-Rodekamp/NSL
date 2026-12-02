@@ -105,12 +105,16 @@ python python/ppp_geometry.py perylene --bridge-hopping 0.9 ...   # rescale the 
   multiply every configuration by its phase `e^{-i Im S}` and store complex `weights`;
   `python/ppp_analysis.py` forms `<O> = Σ(wO)/Σw` before taking real parts, and the run table of
   `analysis/ppp_ensemble_analysis.ipynb` gives the average phase `<e^{-i Im S}>`. The hole propagators
-  stay redundant, because both spins see the same field and `mu`. Stage 2 still needs `mu = 0`, and the
-  bridge link needs `mu = 0` and `offset = 0`.
+  stay redundant, because both spins see the same field and `mu`. Stage 2 still needs `mu = 0`. The bridge link
+  (`HMC: bridge:`, bipartite lattice) works here too: its ratios then come from the complex density, the bound
+  `1/Λ ≤ 1/cos²(θ/2)` still holds, and the weights are `e^{-i Im S}/Λ` with the phase of the unshifted field
+  (`ppp_reduce.target_phase`), which keeps the quadratic observables at finite variance.
 * **Imaginary chemical potential**: `system: imaginary mu: x` sets `mu + i x`. The imaginary part is a constant real
   shift of the field in the fermion matrices, so the action stays real and there is no phase (and no sign problem).
   Expectation values are complex, though: those odd under charge conjugation are imaginary, e.g. `<Q>`; use
-  `ppp_analysis` `equaltime(binsize, real=False)`. They are periodic in `x` with period `2π/β`.
+  `ppp_analysis` `equaltime(binsize, real=False)`. They are periodic in `x` with period `2π/β`. The fermions see the
+  real field `φ + δx`, so where the determinant has sign regions (e.g. a 4-site ring) plain HMC stays in one of them,
+  as at `mu = 0`, and the results are biased: use the multi-slice bridge (and mode flips).
 
 The meta data of an ensemble contains the interaction (`<name>/Meta/PPP/{form,V,...}`).
 

@@ -40,8 +40,9 @@ namespace NSL::Measure::Hubbard {
  *  Bridge-link chains: every per-configuration quantity is multiplied by w = 1/Lambda before binning, and the bins
  *  of w are stored in `weights` of both files, as in the Python reduction. Runs with a complex action (mu != 0 or an
  *  offset; attribute phase = 1 of the skeletons): w = e^{-i Im S} with the action S stored by the HMC, and `weights`
- *  is complex. mu = 0 on a bipartite lattice is required for the sign and the fermion action (config/S_fermion_phi
- *  exists only then) and for stage 2.
+ *  is complex; with the bridge link as well, w = e^{-i Im S} / Lambda with the phase of the unshifted field computed from
+ *  det M_p (the stored action belongs to the shifted field; ppp_reduce.target_phase). mu = 0 on a bipartite lattice
+ *  is required for the sign and the fermion action (config/S_fermion_phi exists only then) and for stage 2.
  */
 template<NSL::Concept::isNumber Type, NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType>
 class ReducedObservables {
@@ -141,6 +142,7 @@ class ReducedObservables {
     std::vector<NSL::size_t> sources_;
     bool bridge_ = false, doSign_ = false, single_ = false, single2_ = false;
     bool phase_ = false;                             // complex weights e^{-i Im S} (attribute phase of the files)
+    std::complex<double> mu_ = 0;                    // the chemical potential of the run (complex with an imaginary mu)
     double theta_ = 0;
     NSL::size_t slice_ = 0;
     torch::Tensor U_, Ut_, Ainv_, QV_, lamV_, probe_, back_, probePositive_;
@@ -172,7 +174,7 @@ class ReducedObservables {
     std::map<std::string, std::vector<torch::Tensor>> probes_;
 
     // checks (running maxima, as in checks/attrs)
-    double holeDev_ = 0, signRes_ = 0, reNDev_ = 0, sfDev_ = 0, excDev_ = 0, ppDev_ = 0;
+    double holeDev_ = 0, signRes_ = 0, reNDev_ = 0, sfDev_ = 0, excDev_ = 0, ppDev_ = 0, phaseDev_ = 0;
     int64_t holeConfigs_ = 0, checkedConfigs_ = 0;
 };
 
@@ -199,6 +201,10 @@ ReducedObservables<Type, LatticeType>::ReducedObservables(LatticeType & lattice,
         throw std::runtime_error(fmt::format("{}: beta = {}, but the run has beta = {}", where, attr_<double>(out_, "beta"), beta));
     }
     delta_ = attr_<double>(out_, "delta");
+    {
+        const NSL::complex<double> mu = params["mu"].template to<NSL::complex<double>>();
+        mu_ = std::complex<double>(mu.real(), mu.imag());
+    }
     B_ = NSL::size_t(attr_<int64_t>(out_, "bin"));
     nBins_ = NSL::size_t(attr_<int64_t>(out_, "n_bins"));
     nConfigs_ = NSL::size_t(attr_<int64_t>(out_, "n_configs"));
@@ -275,8 +281,11 @@ ReducedObservables<Type, LatticeType>::ReducedObservables(LatticeType & lattice,
     checks.getAttribute("hole_relation_max_dev").read(holeDev_);
     checks.getAttribute("hole_relation_configs").read(holeConfigs_);
     if (doSign_) { checks.getAttribute("detsign_max_residual").read(signRes_); }
-    if (bridge_) { checks.getAttribute("bridge_re_n_max_dev").read(reNDev_); }
+    if (bridge_ && !phase_) { checks.getAttribute("bridge_re_n_max_dev").read(reNDev_); }
     if (doSign_ && !bridge_) { checks.getAttribute("S_fermion_phi_max_dev").read(sfDev_); }
+    if (phase_ && !bridge_ && checks.hasAttribute("phase_formula_max_dev")) {
+        checks.getAttribute("phase_formula_max_dev").read(phaseDev_);
+    }
 
     std::vector<std::string> perConfig, perBin = {"weights", "equaltime/G", "equaltime/ss", "equaltime/qq"};
     for (const std::string k: {"id", "S", "acceptanceProbability", "markovTime", "S_gauge", "field_modes", "detsign",
@@ -609,7 +618,23 @@ void ReducedObservables<Type, LatticeType>::add(NSL::size_t cfgID, const NSL::Te
     // bridge link: Lambda from the generalized density at the bridge slice, or averaged over all slices for the
     // multi-slice bridge (ppp_reduce.bridge_lambda)
     // weight: the phase e^{-i Im S} of a complex action, times 1/Lambda with the bridge link
-    std::complex<double> w = phase_ ? std::exp(std::complex<double>(0, -static_cast<std::complex<double>>(S).imag())) : 1.0;
+    // phase of the configuration's own field z from det M_p (ppp_reduce.target_phase): Im S = sum_t Re z_t.(delta V)^-1.
+    // Im z_t - 2 arg det M_p + sum Re z_eff, where det M_p includes mu and Re z_eff = Re z + delta Im(mu)
+    auto targetPhase = [&]() {
+        invM_.hfm_.populate(phi, NSL::Hubbard::Particle);
+        const std::complex<double> logdet = static_cast<std::complex<double>>(invM_.hfm_.logDetM());
+        const torch::Tensor zi = torch::imag(torch::Tensor(NSL::Tensor<Type>(phi, false))).to(torch::kDouble);
+        const double imSg = (torch::matmul(pr, Ainv_) * zi).sum().template item<double>();
+        const double sumRe = pr.sum().template item<double>() + double(Nt_ * Nx_) * delta_ * mu_.imag();
+        return std::exp(std::complex<double>(0, -(imSg - 2.0 * logdet.imag() + sumRe)));
+    };
+    std::complex<double> w = 1.0;
+    if (phase_ && !bridge_) {
+        w = std::exp(std::complex<double>(0, -static_cast<std::complex<double>>(S).imag()));
+        if (cfgID < checkFirst_) { phaseDev_ = std::max(phaseDev_, std::abs(std::arg(targetPhase() / w))); }
+    } else if (phase_) {
+        w = targetPhase();               // the stored action belongs to the shifted field
+    }
     double lam = std::numeric_limits<double>::quiet_NaN();
     if (bridge_) {
         const torch::Tensor n = slice_ == allSlices ? 1.0 - torch::diagonal(ob.Gtt, 0, -2, -1)        // (Nt, Nx)
@@ -619,8 +644,10 @@ void ReducedObservables<Type, LatticeType>::add(NSL::size_t cfgID, const NSL::Te
         const torch::Tensor b = n.mul(c10::Scalar(c10::complex<double>(e.real() - 1, -e.imag()))).add(1.0).abs().pow(2);
         lam = 0.5 * (a + b).mean().template item<double>();
         w /= lam;
-        const double dev = ((torch::real(n) - 0.5).abs() / torch::clamp_min(n.abs(), 1.0)).max().template item<double>();
-        reNDev_ = std::max(reNDev_, dev);
+        if (!phase_) {                   // Re n = 1/2 holds only for a real action
+            const double dev = ((torch::real(n) - 0.5).abs() / torch::clamp_min(n.abs(), 1.0)).max().template item<double>();
+            reNDev_ = std::max(reNDev_, dev);
+        }
     }
 
     // checks on the first configurations: particle-hole relation, pair contractions
@@ -769,7 +796,10 @@ void ReducedObservables<Type, LatticeType>::writeStage1_(){
     checks.getAttribute("hole_relation_max_dev").write(holeDev_);
     checks.getAttribute("hole_relation_configs").write(holeConfigs_);
     if (doSign_) { checks.getAttribute("detsign_max_residual").write(signRes_); }
-    if (bridge_) { checks.getAttribute("bridge_re_n_max_dev").write(reNDev_); }
+    if (bridge_ && !phase_) { checks.getAttribute("bridge_re_n_max_dev").write(reNDev_); }
+    if (phase_ && !bridge_ && checks.hasAttribute("phase_formula_max_dev")) {
+        checks.getAttribute("phase_formula_max_dev").write(phaseDev_);
+    }
     if (doSign_ && !bridge_) { checks.getAttribute("S_fermion_phi_max_dev").write(sfDev_); }
     f.flush();
 }
