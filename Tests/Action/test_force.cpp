@@ -3,7 +3,7 @@
 #include <iostream>
 
 template<typename Type,template<typename Type_, typename Lattice_> class HFM >
-void test_force();
+void test_force(double offset);
 
 // =============================================================================
 // Test Cases
@@ -11,7 +11,11 @@ void test_force();
 
 COMPLEX_NSL_TEST_CASE( "Action: tests force routine and compares to finite differencing", "[Action,force,default]" ) {
     INFO("Hubbard Exponential");
-    test_force<TestType,NSL::FermionMatrix::HubbardExp>();
+    SECTION("real field") { test_force<TestType,NSL::FermionMatrix::HubbardExp>(0.); }
+    // mu = 0 with an offset (field phi + i offset): the gradient is complex. Its imaginary part is what the bridge
+    // link needs; the mu = 0 shortcut of HubbardFermionAction::grad (twice the real part of the particle
+    // gradient) dropped it before 2026-12-03.
+    SECTION("complex field (offset 0.1)") { test_force<TestType,NSL::FermionMatrix::HubbardExp>(0.1); }
     // HubbardDiag is outdated and no longer provides the interface HubbardFermionAction
     // expects (bipartite_, public mu_), so it is not tested here.
 }
@@ -44,7 +48,7 @@ Type action(const NSL::Tensor<Type> & phi){
 }
 
 template<typename Type,template<typename Type_, typename Lattice_> class HFM >
-void test_force(){
+void test_force(double offset){
     //    Number of time slices
     NSL::size_t Nt = 8;
     //    Number of ions (spatial sites)
@@ -70,6 +74,7 @@ void test_force(){
     config["phi"].imag() = 0; // use purely real fields
 
     config["phi"] *= NSL::Hubbard::tilde<Type>(params, "U");
+    if (offset != 0) { config["phi"].imag() = offset; }  // the field phi + i offset
 
     NSL::Configuration<Type> gradS{
         {"phi", NSL::Tensor<Type>(Nt,Nx)}
@@ -77,7 +82,9 @@ void test_force(){
     // This is how one computes the grad of the action
     gradS = S.grad(config);
 
-    REQUIRE( (config["phi"].imag() == S.force(config)["phi"].imag() ).all() );  // the force should all real (when chemical potential is zero)
+    if (offset == 0) {
+        REQUIRE( (config["phi"].imag() == S.force(config)["phi"].imag() ).all() );  // the force should all real (when chemical potential is zero)
+    }
 
     // Reference: central differences of the action evaluated in double precision at the same field,
     //     (S(phi + eps e_ti) - S(phi - eps e_ti)) / (2 eps),

@@ -157,7 +157,12 @@ Configuration<TensorType> HubbardFermionAction<Type,LatticeType,FermionMatrixTyp
 
     if constexpr (NSL::FermionMatrix::ChargeBasis<FermionMatrixType,Type>) {
 
-     if(hfm_.bipartite_ && hfm_.mu_.real() == 0 && hfm_.mu_.imag() == 0) {;
+     // The shortcut needs det M_h = (det M_p)^*, i.e. mu = 0, a bipartite lattice and a real field. With an offset
+     // (field phi + i offset) the gradient is complex: its real part (the HMC force) is the same, but its imaginary
+     // part, which the bridge link needs for Re n = (1 - Im dS/dphi) / 2, is not 0.
+     const torch::Tensor phiT = phiS;
+     const bool realField = !phiT.is_complex() || torch::imag(phiT).abs().max().template item<double>() == 0;
+     if(hfm_.bipartite_ && hfm_.mu_.real() == 0 && hfm_.mu_.imag() == 0 && realField) {
         // 2x real part of particle contribution
 
         hfm_.populate(phiS, NSL::Hubbard::Species::Particle);

@@ -187,8 +187,12 @@ TEST_CASE("BridgeLink: complex action (mu and an offset)", "[MarkovChain,bridge]
     NSL::Parameter params;
     params["beta"] = Type(2.);
     params["U"] = Type(4.);
-    params["mu"] = 0.7;
     params["Nt"] = Nt;
+    // mu = 0 with an offset: HubbardFermionAction::grad must not take its real-field shortcut (it did before
+    // 2026-12-03, and the ratios then used Re n = 1/2)
+    const double mu = GENERATE(0.7, 0.0);
+    params["mu"] = mu;
+    INFO("mu = " << mu);
 
     using FermionAction = NSL::Action::HubbardFermionAction<Type, decltype(lattice),
                                                              NSL::FermionMatrix::HubbardExp<Type, decltype(lattice)>>;
