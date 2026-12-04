@@ -4,6 +4,7 @@
 #include "../complex.hpp"
 #include "../concepts.hpp"
 #include "../logger.hpp"
+#include "../stop.hpp"
 #include <iostream>
 #include <vector>
 #include "device.tpp"
@@ -13,6 +14,17 @@
 namespace NSL {
 
 using HighFive::File;
+
+namespace IO_detail {
+//! HDF5 is initialized while the program starts, before any HighFive object exists.
+/*! HDF5 registers its exit handler (H5_term_library, via atexit) when it is initialized, and the handlers and the
+ *  destructors of static objects run in the reverse order of their registration. Initialized first, HDF5 is closed
+ *  last, after the static HighFive objects (the default property list of HighFive::PropertyListBase::Default()) are
+ *  destroyed. Otherwise their destructors call H5Iis_valid on a closed library, which crashes with HDF5 >= 2.0
+ *  (segfault at the end of every program and test that used HDF5: HighFive 2.7.1 with Homebrew's HDF5 2.3.0). Every
+ *  translation unit that includes NSL's IO defines this variable, so it covers executables and tests alike. */
+[[maybe_unused]] inline const bool hdf5InitializedFirst = (H5open() >= 0);
+}
 
 class H5IO {
     public:
@@ -45,7 +57,8 @@ class H5IO {
         }
 
         std::tuple<NSL::size_t,NSL::size_t> getMinMaxConfigs(std::string node) {
-    	    NSL::size_t minCfg = std::numeric_limits<NSL::size_t>::infinity();
+    	    // (numeric_limits<integer>::infinity() is 0, which made the minimum always 0)
+    	    NSL::size_t minCfg = std::numeric_limits<NSL::size_t>::max();
 	        NSL::size_t maxCfg = -1;
 	        NSL::size_t temp;
 
@@ -67,6 +80,8 @@ class H5IO {
 
         template <NSL::Concept::isNumber Type> 
         inline int write(const NSL::MCMC::MarkovState<Type> & markovstate, const std::string node){
+            // a SIGTERM during the write waits until the state is complete and flushed
+            NSL::Stop::WriteGuard guard;
             std::string baseNode;
 	        if (node.back() == '/') { // define the node
 	            baseNode = node;// + std::to_string(markovstate.markovTime);
@@ -162,9 +177,12 @@ class H5IO {
                 );
 	            dataset.write(markovstate.markovTime);
 	        }
-	
+
+            // the scalars above are written after the configuration's flush
+            h5f_.flush();
+
             return 0;
-        } // write(markovState,node) 
+        } // write(markovState,node)
 
         template <NSL::Concept::isNumber Type> 
         inline int read(NSL::MCMC::MarkovState<Type> &markovstate, const std::string node){
@@ -241,6 +259,7 @@ class H5IO {
 
         template <NSL::Concept::isNumber Type> 
         inline int write(NSL::Tensor<Type> &tensor_in, const std::string node){
+            NSL::Stop::WriteGuard guard;
 	        std::string DIM("shape");
         	std::vector<NSL::size_t> shape = tensor_in.shape();
 	        std::string FORMAT("type");
@@ -294,6 +313,7 @@ class H5IO {
 
         template <NSL::Concept::isNumber Type> 
         inline int write(const NSL::Configuration<Type> &config, const std::string node){
+            NSL::Stop::WriteGuard guard;
 
 	        for (auto [key,field] : config) {
 	            if (node.back() == '/'){
@@ -407,6 +427,7 @@ class H5IO {
     
         template<NSL::Concept::isNumber Type>
         inline int write(const Type & obj, const std::string node){
+            NSL::Stop::WriteGuard guard;
             if constexpr(NSL::is_complex<Type>()){
                 typedef NSL::RealTypeOf<Type> real;
                 typedef std::complex<real> comp;
@@ -423,7 +444,8 @@ class H5IO {
                 );
                 dataset.write(obj);
             }
-            
+            h5f_.flush();
+
             return 0;
         }
     
@@ -441,8 +463,10 @@ class H5IO {
             // remove the group if it exists; once the file is closed
             // automatic repacking is applied
             if (exist){
+                NSL::Stop::WriteGuard guard;
                 NSL::Logger::debug("Unlinking Dataset (node exists={}): {}",exist,node);
                 h5f_.unlink(node);
+                h5f_.flush();
             }
         }
     private:

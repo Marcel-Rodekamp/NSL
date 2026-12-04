@@ -6,6 +6,7 @@
 #include "device.tpp"
 #include "parameter.tpp"
 #include "../measure.hpp"
+#include "propagatorTools.tpp"
 
 namespace NSL::Measure::Hubbard {
 
@@ -20,32 +21,26 @@ class FermionPropagator: public Measurement {
             Measurement(params, h5),
             hfm_(lattice, params),
             corr_(
-                params["device"].to<NSL::Device>(),
-                params["Nt"].to<NSL::size_t>(),
-                params["Nx"].to<NSL::size_t>(),
-                params["Nx"].to<NSL::size_t>()
-            ),
-            corrK_(
                 params["device"].template to<NSL::Device>(),
                 params["Nt"].template to<NSL::size_t>(),
-                params["wallSources"].shape(1).template to<NSL::size_t>(), // bands
-                params["wallSources"].shape(1).template to<NSL::size_t>() // bands
+                params["Nx"].template to<NSL::size_t>(),
+                params["Nx"].template to<NSL::size_t>()
             ),
             phi_(
-                params["device"].to<NSL::Device>(),
-                params["Nt"].to<NSL::size_t>(),
-                params["Nx"].to<NSL::size_t>()
+                params["device"].template to<NSL::Device>(),
+                params["Nt"].template to<NSL::size_t>(),
+                params["Nx"].template to<NSL::size_t>()
             ),
             basenode_(basenode_),
 	expKdiag_(lattice.device(), lattice.sites()),
 	Uk_(lattice.device(), lattice.sites(), lattice.sites()),
 	Vk_(lattice.device(), lattice.sites(), lattice.sites()),
-	PI_U_(lattice.device(),params["Nt"].to<NSL::size_t>(),lattice.sites(),lattice.sites()),
-    PI_D_(lattice.device(),params["Nt"].to<NSL::size_t>(),lattice.sites()),
-    PI_V_(lattice.device(),params["Nt"].to<NSL::size_t>(),lattice.sites(),lattice.sites()),
-    SIGMA_U_(lattice.device(),params["Nt"].to<NSL::size_t>(),lattice.sites(),lattice.sites()),
-    SIGMA_D_(lattice.device(),params["Nt"].to<NSL::size_t>(),lattice.sites()),
-    SIGMA_V_(lattice.device(),params["Nt"].to<NSL::size_t>(),lattice.sites(),lattice.sites()),
+	PI_U_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
+    PI_D_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites()),
+    PI_V_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
+    SIGMA_U_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
+    SIGMA_D_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites()),
+    SIGMA_V_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
 	uu_(lattice.device(), lattice.sites(), lattice.sites()),
 	dd_(lattice.device(), lattice.sites()),
 	vv_(lattice.device(), lattice.sites(), lattice.sites()),
@@ -53,22 +48,24 @@ class FermionPropagator: public Measurement {
 	Qnew_(lattice.device(), lattice.sites(), lattice.sites()),
 	Dnew_(lattice.device(), lattice.sites()),
 	Vnew_(lattice.device(), lattice.sites(), lattice.sites()),
-    Qnewt_(lattice.device(), params["Nt"].to<NSL::size_t>(), lattice.sites(), lattice.sites()),
-	Dnewt_(lattice.device(), params["Nt"].to<NSL::size_t>(), lattice.sites()),
-	Vnewt_(lattice.device(), params["Nt"].to<NSL::size_t>(), lattice.sites(), lattice.sites()),
-    vut_(lattice.device(), params["Nt"].to<NSL::size_t>(), lattice.sites(), lattice.sites()),
+    Qnewt_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites(), lattice.sites()),
+	Dnewt_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites()),
+	Vnewt_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites(), lattice.sites()),
+    vut_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites(), lattice.sites()),
     invAp1F_Ut_(vut_), // alias of vut_
 	invAp1F_Tt_(Qnewt_), // alias of Qnewt_
-    Fk_Ut_(lattice.device(),params["Nt"].to<NSL::size_t>(),lattice.sites(),lattice.sites()),
-    Fk_Dt_(lattice.device(),params["Nt"].to<NSL::size_t>(),lattice.sites()),   
-	Fk_Vt_(lattice.device(),params["Nt"].to<NSL::size_t>(),lattice.sites(),lattice.sites()),
+    Fk_Ut_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
+    Fk_Dt_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites()),   
+	Fk_Vt_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
 	uut_(vut_), // alias of vut_
-	ddt_(lattice.device(), params["Nt"].to<NSL::size_t>(), lattice.sites()),
-	vvt_(lattice.device(), params["Nt"].to<NSL::size_t>(), lattice.sites(), lattice.sites()),
-    Qnewtt_(lattice.device(), params["Nt"].to<NSL::size_t>()-1, lattice.sites(), lattice.sites()),
-	Dnewtt_(lattice.device(), params["Nt"].to<NSL::size_t>()-1, lattice.sites()),
-	Vnewtt_(lattice.device(), params["Nt"].to<NSL::size_t>()-1, lattice.sites(), lattice.sites())
-    {}
+	ddt_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites()),
+	vvt_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites(), lattice.sites()),
+    Qnewtt_(lattice.device(), params["Nt"].template to<NSL::size_t>()-1, lattice.sites(), lattice.sites()),
+	Dnewtt_(lattice.device(), params["Nt"].template to<NSL::size_t>()-1, lattice.sites()),
+	Vnewtt_(lattice.device(), params["Nt"].template to<NSL::size_t>()-1, lattice.sites(), lattice.sites())
+    {
+        PropagatorTools::configureAllocator();
+    }
 
     FermionPropagator(LatticeType & lattice, NSL::Parameter params,NSL::H5IO & h5):
         FermionPropagator(
@@ -79,13 +76,71 @@ class FermionPropagator: public Measurement {
         )
     {}
 
-    //! Calculate the \f( N_t \times N_x \times N_x \f) correlators, i.e.
-    //! Propagators with averaged second time coordinate
-    void measure() override;
-    void measure(NSL::size_t NumberTimeSources, NSL::size_t config);
-    void measureK();
-    void measureK(NSL::size_t NumberTimeSources, NSL::size_t config);
+    /*! Position-space propagators of the free theory (phi = 0) and of all stored
+     *  configurations with ID >= startConfig. For each source time s and species
+     *  (particle, hole), with <base> = markovChain/<cfgID> or NonInteracting (s = 0 only):
+     *    <basenode>/<base>/propagator/spatial/<species>/invM[t,<s>]   column, (Nt, Nx, Nx)
+     *    <basenode>/<base>/propagator/spatial/<species>/invM[<s>,t]   row,    (Nt, Nx, Nx)
+     *    <basenode>/<base>/propagator/spatial/<species>/invM[t,t]     diagonal (written for s = 0)
+     *  Existing components are kept unless params["overwrite"] is true.
+     */
+    void measure(NSL::size_t startConfig);
+    void measure() override { measure(NSL::size_t(0)); }
+    //! Position-space propagators of the configuration in phi_ (phi_ = 0: free theory)
+    void measure(NSL::size_t NumberTimeSources, NSL::size_t cfgID);
+
+    /*! Momentum-projected propagators, same configurations and components as measure(),
+     *  projected on the wall sources w = wallSources_() (each source of params["wallSources"]
+     *  followed by its complex conjugate, indices 2k and 2k+1):
+     *    <basenode>/<base>/propagator/momentum/<species>/invM[t,<s>]/<kSink>-<kSrc>   (Nt, bands, bands)
+     *  and likewise invM[<s>,t] and invM[t,t], for all pairs (kSink, kSrc), with entry
+     *  (t, sigmaSink, sigmaSrc) = <w(kSink, sigmaSink) | invM(t) | w(kSrc, sigmaSrc)>; and
+     *    <basenode>/<base>/propagator/momentum/<species>/Q = 1/Nt sum_t Tr invM[t,t].
+     *  The sources are recorded in <basenode>/Meta/propagator/momentum/wallSources (and
+     *  params["momenta"], if given, in .../momenta). Both bases measure the same quantities.
+     */
+    void measureK(NSL::size_t startConfig = 0);
+    //! Momentum-projected propagators of the configuration in phi_ (phi_ = 0: free theory)
+    void measureK(NSL::size_t NumberTimeSources, NSL::size_t cfgID);
+
+    /*! Propagators projected on eigenvectors of the hopping matrix, same configurations and
+     *  components as measure(). The eigenvectors are selected by params["eigenvalueIndices"]
+     *  (energy indices) or else by the Fermi window params["fermiWindowBelow"] (default 1) and
+     *  params["fermiWindowAbove"] (default 0); see PropagatorTools::selectHoppingEigenbasis. They
+     *  form one block of m bands, written as one dataset per component:
+     *    <basenode>/<base>/propagator/eigenbasis/<species>/invM[t,<s>]   (Nt, m, m)
+     *  with entry (t, i, j) = <v_i | invM(t) | v_j>, likewise invM[<s>,t] and invM[t,t], and
+     *    <basenode>/<base>/propagator/eigenbasis/<species>/Q = 1/Nt sum_t Tr invM[t,t].
+     *  The selection and the vectors are recorded in <basenode>/Meta/propagator/eigenbasis and
+     *  reused on later runs (PropagatorTools::recordEigenbasis).
+     */
+    void measureEigenbasis(NSL::size_t startConfig = 0);
+    //! Eigenbasis projections of the configuration in phi_ (phi_ = 0: free theory)
+    void measureEigenbasis(NSL::size_t NumberTimeSources, NSL::size_t cfgID);
     
+    //! Spatial propagators of one configuration and species (see compute)
+    struct Spatial {
+        std::vector<NSL::size_t> sources;        //!< source times s
+        std::vector<NSL::Tensor<Type>> column;   //!< invM[t, s] for every source, (Nt, Nx, Nx) each
+        std::vector<NSL::Tensor<Type>> row;      //!< invM[s, t] for every source, (Nt, Nx, Nx) each
+        NSL::Tensor<Type> diagonal;              //!< invM[t, t], (Nt, Nx, Nx)
+    };
+
+    /*! The spatial propagators of the field phi (Nt, Nx) and one species, computed in memory: nothing is read
+     *  from or written to the h5 file. Same components, layout and arithmetic as measure() (the datasets
+     *  invM[t,<s>], invM[<s>,t] and invM[t,t]), for the source times in `sources`; the diagonal uses the
+     *  products of source time 0, as in measure(). For measurements on the fly.
+     */
+    Spatial compute(const NSL::Tensor<Type> & phi, NSL::Hubbard::Species species, const std::vector<NSL::size_t> & sources);
+
+    //! The source times of measure() for NumberTimeSources sources: 0, step, 2 step, ... < Nt, step = ceil(Nt / NumberTimeSources)
+    static std::vector<NSL::size_t> sourceTimes(NSL::size_t Nt, NSL::size_t NumberTimeSources){
+        const NSL::size_t step = ceil((Nt+0.0)/NumberTimeSources);
+        std::vector<NSL::size_t> out;
+        for (NSL::size_t tsrc = 0; tsrc < Nt; tsrc += step) { out.push_back(tsrc); }
+        return out;
+    }
+
     void measureDiagonal();
     void measureRow(NSL::size_t tsrc);
     void measureColumn(NSL::size_t tsrc);
@@ -127,29 +182,155 @@ class FermionPropagator: public Measurement {
     NSL::Hubbard::Species species_;
 
     protected:
-    bool skip_(bool overwrite, std::string node){
-        bool exists = this->h5_.exist(fmt::format("{}{}",std::string(basenode_),node));
+    //! Name of the current species in the HDF5 layout
+    std::string speciesName_() const {
+        return species_ == NSL::Hubbard::Particle ? "particle" : "hole";
+    }
 
-        // if overwrite is specified always calculate the correlator
-        if (overwrite){return false;}
+    //! Node, relative to basenode_, of one component: <base>/propagator/<block>/<species>/<component>
+    std::string node_(const std::string & block, bool free, NSL::size_t cfgID, const std::string & component) const {
+        const std::string base = free ? std::string("/NonInteracting") : fmt::format("/markovChain/{}", cfgID);
+        return fmt::format("{}/propagator/{}/{}/{}", base, block, speciesName_(), component);
+    }
 
-        // if correlator doesn't exist always calculate it
-        if (not exists){return false;}
-
-        // if correlator exists only recompute if overwrite is true
-        // (this is the only remaining case)
+    //! true if the node exists and is kept; with params["overwrite"] an existing node is
+    //! deleted (and false returned) so that it is computed and written again. An incomplete node
+    //! (PropagatorTools::complete; `leaves` datasets expected in a group, 0: any number) is
+    //! deleted and measured again as well.
+    bool skip_(const std::string & node, std::size_t leaves = 0){
+        const std::string full = std::string(basenode_) + node;
+        if (!this->h5_.exist(full)) { return false; }
+        if (this->params_["overwrite"].template to<bool>()) {
+            this->h5_.deleteData(full);
+            return false;
+        }
+        if (!PropagatorTools::complete(this->h5_.getFile(), full, leaves)) {
+            NSL::Logger::warn("{} is incomplete (an interrupted write?): measured again", full);
+            this->h5_.deleteData(full);
+            return false;
+        }
         return true;
     }
 
+    //! The wall sources of the momentum projection: each source of params["wallSources"]
+    //! (shape blocks x bands x Nx) followed by its complex conjugate (indices 2k and 2k+1)
+    NSL::Tensor<Type> wallSources_(){
+        NSL::Tensor<Type> src(params_["wallSources"]);
+        NSL::Tensor<Type> w(params_["device"].template to<NSL::Device>(), 2 * src.shape(0), src.shape(1), src.shape(2));
+        w(NSL::Slice(0, NSL::none_t(), 2), NSL::Ellipsis()) = src;
+        w(NSL::Slice(1, NSL::none_t(), 2), NSL::Ellipsis()) = NSL::LinAlg::conj(src);
+        return w;
+    }
+
+    //! Writes the projections P = PropagatorTools::projectAll(corr_, w) of one component: for the
+    //! momentum block one dataset per pair, node/<kSink>-<kSrc> of shape (Nt, bands, bands); for
+    //! the eigenbasis (a single block) one dataset (Nt, m, m) at node. Nothing is written if P
+    //! has a non-finite entry.
+    void writeProjected_(const torch::Tensor & P, const std::string & block, const std::string & node){
+        using torch::indexing::Slice;
+        // a SIGTERM waits until all leaves of the component are written (NSL::Stop)
+        NSL::Stop::WriteGuard writing;
+        PropagatorTools::requireFinite(P, std::string(basenode_) + node);
+        if (block == "eigenbasis") {
+            NSL::Tensor<Type> out(P.index({Slice(), 0, Slice(), 0, Slice()}).contiguous());
+            this->h5_.write(out, std::string(basenode_) + node);
+            return;
+        }
+        for (int64_t kSrc = 0; kSrc < P.size(3); ++kSrc) {
+            for (int64_t kSink = 0; kSink < P.size(1); ++kSink) {
+                NSL::Tensor<Type> out(P.index({Slice(), kSink, Slice(), kSrc, Slice()}).contiguous());
+                this->h5_.write(out, std::string(basenode_) + node + fmt::format("/{}-{}", kSink, kSrc));
+            }
+        }
+    }
+
+    //! Projected propagators (block "momentum" or "eigenbasis") of the configuration in phi_
+    void measureProjected_(const std::string & block, NSL::Tensor<Type> & w, NSL::size_t NumberTimeSources, NSL::size_t cfgID);
+
+    //! Selects (or reuses) the hopping eigenvectors and sets eigSources_; runs once
+    void setupEigenbasis_(){
+        if (eigenbasisReady_) { return; }
+        PropagatorTools::EigenbasisRequest req;
+        if (this->params_.contains("eigenvalueIndices")) {
+            const torch::Tensor idx = static_cast<torch::Tensor>(NSL::Tensor<double>(this->params_["eigenvalueIndices"])).to(torch::kCPU).to(torch::kLong).contiguous();
+            req.energyIndices = std::vector<int64_t>(idx.data_ptr<int64_t>(), idx.data_ptr<int64_t>() + idx.numel());
+        }
+        if (this->params_.contains("fermiWindowBelow")) { req.below = this->params_["fermiWindowBelow"].template to<int>(); }
+        if (this->params_.contains("fermiWindowAbove")) { req.above = this->params_["fermiWindowAbove"].template to<int>(); }
+        // the real part of mu shifts the single-particle energies eps = -(lambda + mu); an imaginary part does not
+        const double mu = this->params_.contains("mu") ? this->params_["mu"].template to<NSL::complex<double>>().real() : 0.;
+        const torch::Tensor K = static_cast<torch::Tensor>(hfm_.Lat.hopping_matrix());
+        const PropagatorTools::EigenbasisSelection sel = PropagatorTools::selectHoppingEigenbasis(K, mu, req);
+        const torch::Tensor V = PropagatorTools::recordEigenbasis<Type>(
+            this->h5_, std::string(basenode_) + "/Meta/propagator/eigenbasis", sel, this->params_["overwrite"].template to<bool>());
+        // one block whose m bands are the selected vectors: (1, m, Nx)
+        const NSL::Device device = this->params_["device"].template to<NSL::Device>();
+        eigSources_ = NSL::Tensor<Type>(V.transpose(0, 1).unsqueeze(0).contiguous().to(device.device().device()));
+        eigenbasisReady_ = true;
+    }
+
+    //! The selected hopping eigenvectors as the m bands of one block, (1, m, Nx)
+    NSL::Tensor<Type> eigSources_;
+    bool eigenbasisReady_ = false;
+
+    //! Writes value to node (relative to basenode_) or checks that the stored value is the
+    //! same; a different stored value is replaced with params["overwrite"], otherwise an error
+    template<NSL::Concept::isNumber T>
+    void recordOrCheck_(NSL::Tensor<T> & value, const std::string & node){
+        const std::string full = std::string(basenode_) + node;
+        if (this->h5_.exist(full)) {
+            NSL::Tensor<T> stored(value, true);
+            this->h5_.read(stored, full);
+            const torch::Tensor a = static_cast<torch::Tensor>(stored).cpu();
+            const torch::Tensor b = static_cast<torch::Tensor>(value).cpu();
+            if (a.sizes() == b.sizes() && torch::equal(a, b)) { return; }
+            if (!this->params_["overwrite"].template to<bool>()) {
+                throw std::runtime_error(fmt::format(
+                    "{} differs from the value in the parameter file, so new momentum data would not match "
+                    "the stored data. Use the same wall sources and momenta, another file, or --overwrite "
+                    "to measure all momentum data again.", full));
+            }
+            this->h5_.deleteData(full);
+        }
+        this->h5_.write(value, full);
+    }
+
+    //! Records the wall sources used (and the momentum labels, if given) in Meta/propagator/momentum
+    void writeMomentumMeta_(NSL::Tensor<Type> & w){
+        recordOrCheck_(w, "/Meta/propagator/momentum/wallSources");
+        if (this->params_.contains("momenta")) {
+            NSL::Tensor<double> momenta = this->params_["momenta"];
+            recordOrCheck_(momenta, "/Meta/propagator/momentum/momenta");
+        }
+    }
+
+    //! Reads every stored configuration with ID >= startConfig into phi_ and calls f(cfgID)
+    template<typename Function>
+    void forConfigurations_(NSL::size_t startConfig, Function f){
+        auto [minCfg, maxCfg] = this->h5_.getMinMaxConfigs(std::string(basenode_) + "/markovChain");
+        const NSL::size_t firstCfg = std::max<NSL::size_t>(minCfg, startConfig);
+        NSL::Logger::info("Found configurations {} to {}; measuring from {}", minCfg, maxCfg, firstCfg);
+        for (NSL::size_t cfgID = firstCfg; cfgID <= NSL::size_t(maxCfg); ++cfgID) {
+            // configuration IDs need not be contiguous; a missing field would otherwise leave the
+            // previous phi_ in place and write its propagators under this ID
+            const std::string phiNode = fmt::format("{}/markovChain/{}/phi", std::string(basenode_), cfgID);
+            if (!this->h5_.exist(phiNode)) { continue; }
+            // safe early stop (NSL::Stop): every component written so far is complete
+            if (NSL::Stop::requested()) {
+                NSL::Logger::warn("Measurement stopped ({}) before configuration {}. Run again to continue.",
+                    NSL::Stop::signalName(), cfgID);
+                break;
+            }
+            NSL::Logger::info("Measuring configuration {}/{}", cfgID, maxCfg);
+            this->h5_.read(phi_, phiNode);
+            f(cfgID);
+        }
+    }
+
     NSL::Tensor<Type> corr_;
-    NSL::Tensor<Type> corrK_;
     NSL::Tensor<Type> phi_;
 
-    NSL::Tensor<Type> wallSink_;
-    NSL::Tensor<Type> wallSrc_;
-
     std::string basenode_;
-    std::string leaf;
 };
 
 template<
@@ -158,238 +339,160 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measure(NSL::size_t NumberTimeSources, NSL::size_t cfgID){
+    const bool free = (phi_ == Type(0)).all();
+    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+    const NSL::size_t tsrcStep = ceil((Nt+0.0)/NumberTimeSources);
+    NSL::size_t kept = 0;
 
-    // Reset memory
-    // - Result correlator
     corr_ = Type(0);
-
-    std::string node;
-
-    bool PiSigma;
-
-    NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
-
-    NSL::size_t tsrcStep = ceil((Nt+0.0)/NumberTimeSources);
-
-    for(NSL::size_t tsrc = 0; tsrc<Nt; tsrc+=tsrcStep){
-        PiSigma = true;
-
-        // first do particle species
-	species_ = NSL::Hubbard::Particle;
-
-	// calculate column
-	node = fmt::format("/markovChain/{}/propagator/particle/invM[t,{}]",cfgID,tsrc); // node for column
-	if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	   if (PiSigma) {
-	      // populate the fermion matrix using the free configuration
-    	      hfm_.populate(phi_,species_);
-	      calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	   }
-	   measureColumn(tsrc);
-	   this->h5_.write(corr_,std::string(basenode_)+node);  // write out the column
-	}else{
-        NSL::Logger::info("Config #{} already has correlators, skipping... ", cfgID);
+    for (const NSL::Hubbard::Species species: {NSL::Hubbard::Particle, NSL::Hubbard::Hole}) {
+        species_ = species;
+        for (NSL::size_t tsrc = 0; tsrc < Nt; tsrc += tsrcStep) {
+            // the fermion matrix and the prefix/suffix products of this source time are
+            // computed once, and only if a component has to be measured
+            bool ready = false;
+            auto component = [&](const std::string & name, auto && compute){
+                const std::string node = node_("spatial", free, cfgID, name);
+                if (skip_(node)) { ++kept; return; }
+                if (NSL::Stop::requested()) { return; }
+                if (!ready) {
+                    hfm_.populate(phi_, species_);
+                    calcPiSigma(tsrc);
+                    ready = true;
+                }
+                compute();
+                PropagatorTools::requireFinite(corr_, std::string(basenode_) + node);
+                this->h5_.write(corr_, std::string(basenode_) + node);
+            };
+            component(fmt::format("invM[t,{}]", tsrc), [&](){ measureColumn(tsrc); });
+            component(fmt::format("invM[{},t]", tsrc), [&](){ measureRow(tsrc); });
+            // the diagonal uses the prefix/suffix products of source time 0
+            if (tsrc == 0) { component("invM[t,t]", [&](){ measureDiagonal(); }); }
+        }
     }
-	
-	// calculate row
-	node = fmt::format("/markovChain/{}/propagator/particle/invM[{},t]",cfgID,tsrc); // node for row
-	if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	   if (PiSigma) {
-	      // populate the fermion matrix using the free configuration
-    	      hfm_.populate(phi_,species_);
-	      calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	   }
-	   measureRow(tsrc);
-	   this->h5_.write(corr_,std::string(basenode_)+node);  // write out the row
-	}else{
-        NSL::Logger::info("Config #{} already has correlators, skipping... ", cfgID);
+    if (kept > 0) {
+        NSL::Logger::info("{}: kept {} existing spatial component(s)", free ? std::string("free theory") : fmt::format("configuration {}", cfgID), kept);
     }
-
-	if(tsrc==0) { // calculate diagonal terms using tsrc=0 prefix/suffix terms
-	   node = fmt::format("/markovChain/{}/propagator/particle/invM[t,t]",cfgID); // node for diagonal
-	   if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	      if (PiSigma) {
-	      	 // populate the fermion matrix using the free configuration
-    	      	 hfm_.populate(phi_,species_);
-	      	 calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      	 PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	      }
-	      measureDiagonal();
-	      this->h5_.write(corr_,std::string(basenode_)+node);  // write out the diagonal
-	  }else{
-        NSL::Logger::info("Config #{} already has correlators, skipping... ", cfgID);
-    }
-	}
-
-	PiSigma = true; // reset bool for the holes. . .
-	
-	// now repeat for hole species
-	species_ = NSL::Hubbard::Hole;
-		
-	// populate the fermion matrix using the free configuration
-    	hfm_.populate(phi_,species_);
-
-	// calculate column
-	node = fmt::format("/markovChain/{}/propagator/hole/invM[t,{}]",cfgID,tsrc); // node for column
-	if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	   if (PiSigma) {
-	      // populate the fermion matrix using the free configuration
-    	      hfm_.populate(phi_,species_);
-	      calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	   }
-	   measureColumn(tsrc);
-	   this->h5_.write(corr_,std::string(basenode_)+node);  // write out the column
-	}else{
-        NSL::Logger::info("Config #{} already has correlators, skipping... ", cfgID);
-    }
-
-	// calculate row
-	node = fmt::format("/markovChain/{}/propagator/hole/invM[{},t]",cfgID,tsrc); // node for row
-	if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	   if (PiSigma) {
-	      // populate the fermion matrix using the free configuration
-    	      hfm_.populate(phi_,species_);
-	      calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	   }
-	   measureRow(tsrc);
-	   this->h5_.write(corr_,std::string(basenode_)+node);  // write out the row
-	}else{
-        NSL::Logger::info("Config #{} already has correlators, skipping... ", cfgID);
-    }
-
-	if(tsrc==0) { // calculate diagonal terms using tsrc=0 prefix/suffix terms
-	   node = fmt::format("/markovChain/{}/propagator/hole/invM[t,t]",cfgID); // node for diagonal
-	   if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	      if (PiSigma) {
-	      	 // populate the fermion matrix using the free configuration
-    	      	 hfm_.populate(phi_,species_);
-	      	 calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      	 PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	      }
-	      measureDiagonal();
-	      this->h5_.write(corr_,std::string(basenode_)+node);  // write out the diagonal
-	   }else{
-        NSL::Logger::info("Config #{} already has correlators, skipping... ", cfgID);
-    }
-      }
-
-    } // tsrc
-      
-} // measure(Ntsrc,config);
+} // measure(Ntsrc, cfgID)
 
 template<
     NSL::Concept::isNumber Type,
     NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType,
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
-void FermionPropagator<Type,LatticeType,FermionMatrixType>::measure(){
-    NSL::Logger::info("Start Measuring Hubbard::FermionPropagator");
+void FermionPropagator<Type,LatticeType,FermionMatrixType>::measure(NSL::size_t startConfig){
+    NSL::Logger::info("Start measuring position-space propagators (Hubbard::FermionPropagator)");
 
-    // This is the default basenode we used so far
-    // ToDo: this should go into the const
+    // free theory: phi = 0, source time 0
+    phi_ = Type(0);
+    measure(1, 0);
 
-    // write the non interacting correlator
-    std::string nodeD,nodeC,nodeR;
-    species_ = NSL::Hubbard::Particle;
-    nodeD = "/NonInteracting/propagator/particle/invM[t,t]";
-    nodeC = "/NonInteracting/propagator/particle/invM[t,0]";
-    nodeR = "/NonInteracting/propagator/particle/invM[0,t]";
-    // this is a shortcut, we don't need to calculate the non-interacting 
-    // correlators if we won't update the file
-    if(!skip_(this->params_["overwrite"],nodeD)) {
-        // measure the non-interacting theory
-        // U = 0 <=> phi = 0
-        phi_ = Type(0);
-	hfm_.populate(phi_,species_);
-	calcPiSigma(1); // calculuate prefix/suffix terms with tsrc
-	measureDiagonal();
-	h5_.write(corr_,std::string(basenode_)+nodeD);  // write out the diagonal
-	measureRow(1);
-	h5_.write(corr_,std::string(basenode_)+nodeR);  // write out the row
-	measureColumn(1);
-	h5_.write(corr_,std::string(basenode_)+nodeC);  // write out the column
-     
-    } else {
-        NSL::Logger::info("Non-interacting invM[t,t] already exists");
+    const NSL::size_t NumberTimeSources = this->params_["Number Time Sources"].template to<NSL::size_t>();
+    forConfigurations_(startConfig, [&](NSL::size_t cfgID){ measure(NumberTimeSources, cfgID); });
+} // measure(startConfig)
+
+template<
+    NSL::Concept::isNumber Type,
+    NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType,
+    NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
+>
+typename FermionPropagator<Type,LatticeType,FermionMatrixType>::Spatial
+FermionPropagator<Type,LatticeType,FermionMatrixType>::compute(const NSL::Tensor<Type> & phi, NSL::Hubbard::Species species, const std::vector<NSL::size_t> & sources){
+    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+    Spatial out;
+    out.sources = sources;
+    species_ = species;
+    corr_ = Type(0);
+    // the same sequence as measure(): per source time the fermion matrix and the prefix/suffix
+    // products, then column, row and (source time 0) the diagonal; the results are deep copies of corr_
+    bool haveDiagonal = false;
+    for (const NSL::size_t tsrc: sources) {
+        if (tsrc >= Nt) { throw std::invalid_argument(fmt::format("FermionPropagator::compute: source time {} >= Nt = {}", tsrc, Nt)); }
+        hfm_.populate(phi, species_);
+        calcPiSigma(tsrc);
+        measureColumn(tsrc);
+        out.column.push_back(NSL::Tensor<Type>(corr_, true));
+        measureRow(tsrc);
+        out.row.push_back(NSL::Tensor<Type>(corr_, true));
+        if (tsrc == 0) {
+            measureDiagonal();
+            out.diagonal = NSL::Tensor<Type>(corr_, true);
+            haveDiagonal = true;
+        }
     }
-
-    species_ = NSL::Hubbard::Hole;
-    nodeD = "/NonInteracting/propagator/hole/invM[t,t]";
-    nodeC = "/NonInteracting/propagator/hole/invM[t,0]";
-    nodeR = "/NonInteracting/propagator/hole/invM[0,t]";
-    // this is a shortcut, we don't need to calculate the non-interacting
-    // correlators if we won't update the file
-    if(!skip_(this->params_["overwrite"],nodeD)) {
-        // measure the non-interacting theory
-        // U = 0 <=> phi = 0
-        phi_ = Type(0);
-        hfm_.populate(phi_,species_);
-        calcPiSigma(1); // calculuate prefix/suffix terms with tsrc
+    if (!haveDiagonal) {
+        hfm_.populate(phi, species_);
+        calcPiSigma(0);
         measureDiagonal();
-        h5_.write(corr_,std::string(basenode_)+nodeD);  // write out the diagonal
-        measureRow(1);
-        h5_.write(corr_,std::string(basenode_)+nodeR);  // write out the row
-        measureColumn(1);
-        h5_.write(corr_,std::string(basenode_)+nodeC);  // write out the column
-
-    } else {
-        NSL::Logger::info("Non-interacting invM[t,t] already exists");
+        out.diagonal = NSL::Tensor<Type>(corr_, true);
     }
-    // write the non interacting correlator 
-    std::string node;
-/*    if (species_ == NSL::Hubbard::Particle){
-          node = "/NonInteracting/propagator/particle/invM[t,t]";
-    } else {
-          node = "/NonInteracting/propagator/hole/invM[t,t]";
+    return out;
+} // compute(phi, species, sources)
+
+template<
+    NSL::Concept::isNumber Type,
+    NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType,
+    NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
+>
+void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(const std::string & block, NSL::Tensor<Type> & w, NSL::size_t NumberTimeSources, NSL::size_t cfgID){
+    const bool free = (phi_ == Type(0)).all();
+    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+    const NSL::size_t tsrcStep = ceil((Nt+0.0)/NumberTimeSources);
+    NSL::size_t kept = 0;
+    // a momentum component is a group with one dataset per (kSink, kSrc) pair of the wall sources w
+    const std::size_t leaves = block == "momentum" ? std::size_t(w.shape(0) * w.shape(0)) : 0;
+
+    corr_ = Type(0);
+    for (const NSL::Hubbard::Species species: {NSL::Hubbard::Particle, NSL::Hubbard::Hole}) {
+        species_ = species;
+        for (NSL::size_t tsrc = 0; tsrc < Nt; tsrc += tsrcStep) {
+            // the fermion matrix and the prefix/suffix products of this source time are
+            // computed once, and only if a component has to be measured
+            bool ready = false;
+            auto prepare = [&](){
+                if (ready) { return; }
+                hfm_.populate(phi_, species_);
+                calcPiSigma(tsrc);
+                ready = true;
+            };
+            auto component = [&](const std::string & name, auto && compute){
+                const std::string node = node_(block, free, cfgID, name);
+                if (skip_(node, leaves)) { ++kept; return; }
+                if (NSL::Stop::requested()) { return; }
+                prepare();
+                compute();
+                writeProjected_(PropagatorTools::projectAll(corr_, w), block, node);
+            };
+            component(fmt::format("invM[t,{}]", tsrc), [&](){ measureColumn(tsrc); });
+            component(fmt::format("invM[{},t]", tsrc), [&](){ measureRow(tsrc); });
+
+            // the diagonal, and Q = 1/Nt sum_t Tr invM[t,t], use the products of source time 0
+            if (tsrc == 0) {
+                const std::string nodeD = node_(block, free, cfgID, "invM[t,t]");
+                const std::string nodeQ = node_(block, free, cfgID, "Q");
+                const bool needD = !skip_(nodeD, leaves), needQ = !skip_(nodeQ);
+                kept += !needD + !needQ;
+                if ((needD || needQ) && !NSL::Stop::requested()) {
+                    prepare();
+                    measureDiagonal();
+                    if (needD) { writeProjected_(PropagatorTools::projectAll(corr_, w), block, nodeD); }
+                    if (needQ) {
+                        Type Q = 0;
+                        for (NSL::size_t t = 0; t < Nt; ++t) {
+                            Q += NSL::LinAlg::diag(corr_(t, NSL::Ellipsis())).sum();
+                        }
+                        Q /= Type(Nt);
+                        PropagatorTools::requireFiniteScalar(Q, std::string(basenode_) + nodeQ);
+                        this->h5_.write(Q, std::string(basenode_) + nodeQ);
+                    }
+                }
+            }
+        }
     }
-    // this is a shortcut, we don't need to calculate the non-interacting 
-    // correlators if we won't update the file
-    if(!skip_(this->params_["overwrite"],node)) {
-        // measure the non-interacting theory
-        // U = 0 <=> phi = 0
-        phi_ = Type(0);
-    
-        // this stores the result in corr_
-        //measure(1);
-
-        // write the calculated correlator to file
-       h5_.write(corr_,std::string(basenode_)+node);
-    } else {
-        NSL::Logger::info("Non-interacting invM[t,t] already exists");
+    if (kept > 0) {
+        NSL::Logger::info("{}: kept {} existing {} component(s)", free ? std::string("free theory") : fmt::format("configuration {}", cfgID), kept, block);
     }
-*/
-
-    // need to finish calculating non-interacting propagator for rows and columns!!!
-
-
-    // Interacting Correlators
-    // Initialize memory for the configurations
-     // get the range of configuration ids from the h5file
-    auto [minCfg, maxCfg] = this->h5_.getMinMaxConfigs(std::string(basenode_)+"/markovChain");
-    NSL::size_t saveFreq = this->params_["save frequency"];
-    
-    NSL::Logger::info("Found trajectories: {} to {} with save frequency {}",
-        minCfg, maxCfg, saveFreq
-    );
-
-    for (NSL::size_t cfgID = minCfg; cfgID<=maxCfg; ++cfgID){
-
-        NSL::Logger::info("Calculating Correlator on {}/{}", cfgID, maxCfg);
-
-        // read configuration 
-        this->h5_.read(phi_,fmt::format("{}/markovChain/{}/phi",std::string(basenode_),cfgID));
-
-        // compute the correlator for the differen time sources
-        measure(this->params_["Number Time Sources"], cfgID);
-
-    } // for cfgID
-
-} // measure()
-
+} // measureProjected_(block, w, Ntsrc, cfgID)
 
 template<
     NSL::Concept::isNumber Type,
@@ -397,302 +500,55 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureK(NSL::size_t NumberTimeSources, NSL::size_t cfgID){
-    int kDim = 2*params_["wallSources"].shape(0);
-    int bDim = params_["wallSources"].shape(1);
-
-    // Reset memory
-    // - Result correlator
-    corr_ = Type(0);
-    corrK_ = Type(0);
-
-    std::string node;
-
-    bool PiSigma;
-
-    NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
-
-    NSL::size_t tsrcStep = ceil((Nt+0.0)/NumberTimeSources);
-
-    NSL::Tensor<Type> wallSources(params_["device"].to<NSL::Device>(), 2 * NSL::Tensor<Type> (params_["wallSources"]).shape(0), NSL::Tensor<Type> (params_["wallSources"]).shape(1), NSL::Tensor<Type> (params_["wallSources"]).shape(2));
-    wallSources(NSL::Slice(0,NSL::none_t(), 2), NSL::Ellipsis()) = NSL::Tensor<Type> (params_["wallSources"]);
-    wallSources(NSL::Slice(1,NSL::none_t(), 2), NSL::Ellipsis()) = NSL::LinAlg::conj(NSL::Tensor<Type> (params_["wallSources"]));
-
-    for(NSL::size_t tsrc = 0; tsrc<Nt; tsrc+=tsrcStep){
-        PiSigma = true;
-
-        // first do particle species
-	species_ = NSL::Hubbard::Particle;
-
-	// calculate column
-    if ((phi_ == Type(0)).all()) { // if non-interacting
-        node = fmt::format("/NonInteracting/propagator/particle/invM[t,{}]",tsrc); // node for column
-    }else{
-        node = fmt::format("/markovChain/{}/propagator/particle/invM[t,{}]",cfgID,tsrc); // node for column
-    }
-	if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	   if (PiSigma) {
-	      // populate the fermion matrix using the free configuration
-    	      hfm_.populate(phi_,species_);
-	      calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	   }
-       measureColumn(tsrc);
-       for (int kSrc=0; kSrc<kDim; kSrc++ ) {
-            for (int kSink=0; kSink<kDim; kSink++) {
-                for (int sigmaSink=0; sigmaSink<bDim; sigmaSink++) {
-                    for (int sigmaSrc=0; sigmaSrc<bDim; sigmaSrc++) {
-                        corrK_(NSL::Slice(),sigmaSink,sigmaSrc) = NSL::LinAlg::inner_product( wallSources(kSink,sigmaSink,NSL::Slice()) , NSL::LinAlg::mat_mul(corr_, wallSources(kSrc,sigmaSrc,NSL::Slice())),1);
-                    }
-                }
-                leaf = fmt::format("/{}-{}",kSink,kSrc); // node for column
-                this->h5_.write(corrK_,std::string(basenode_)+node+leaf);  // write out the column
-            }
-        } // for kSrc
-	   
-	}else{
-        NSL::Logger::info("Config #{} already has particle columns, skipping... ", cfgID);
-    }
-	
-	// calculate row
-    if ((phi_ == Type(0)).all()) { // if non-interacting
-        node = fmt::format("/NonInteracting/propagator/particle/invM[{},t]",tsrc); // node for row
-    }else{
-        node = fmt::format("/markovChain/{}/propagator/particle/invM[{},t]",cfgID,tsrc); // node for row
-    }
-	if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	   if (PiSigma) {
-	      // populate the fermion matrix using the free configuration
-    	      hfm_.populate(phi_,species_);
-	      calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	   }
-	   measureRow(tsrc);
-       for (int kSrc=0; kSrc<kDim; kSrc++ ) {
-            for (int kSink=0; kSink<kDim; kSink++) {
-                for (int sigmaSink=0; sigmaSink<bDim; sigmaSink++) {
-                    for (int sigmaSrc=0; sigmaSrc<bDim; sigmaSrc++) {
-                        corrK_(NSL::Slice(),sigmaSink,sigmaSrc) = NSL::LinAlg::inner_product( wallSources(kSink,sigmaSink,NSL::Slice()) , NSL::LinAlg::mat_mul(corr_, wallSources(kSrc,sigmaSrc,NSL::Slice())),1);
-                    }
-                }
-                leaf = fmt::format("/{}-{}",kSink,kSrc); // node for row
-                this->h5_.write(corrK_,std::string(basenode_)+node+leaf);  // write out the row
-            }
-        } // for kSrc
-	}else{
-        NSL::Logger::info("Config #{} already has particle rows, skipping... ", cfgID);
-    }
-
-	if(tsrc==0) { // calculate diagonal terms using tsrc=0 prefix/suffix terms
-        if ((phi_ == Type(0)).all()) { // if non-interacting
-            node = fmt::format("/NonInteracting/propagator/particle/invM[t,t]"); // node for diagonal
-        }else{
-            node = fmt::format("/markovChain/{}/propagator/particle/invM[t,t]",cfgID); // node for diagonal
-        }
-	   if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	      if (PiSigma) {
-	      	 // populate the fermion matrix using the free configuration
-    	      	 hfm_.populate(phi_,species_);
-	      	 calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      	 PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	      }
-	      measureDiagonal();
-          for (int kSrc=0; kSrc<kDim; kSrc++ ) {
-            for (int kSink=0; kSink<kDim; kSink++) {
-                for (int sigmaSink=0; sigmaSink<bDim; sigmaSink++) {
-                    for (int sigmaSrc=0; sigmaSrc<bDim; sigmaSrc++) {
-                        corrK_(NSL::Slice(),sigmaSink,sigmaSrc) = NSL::LinAlg::inner_product( wallSources(kSink,sigmaSink,NSL::Slice()) , NSL::LinAlg::mat_mul(corr_, wallSources(kSrc,sigmaSrc,NSL::Slice())),1);
-                    }
-                }
-                leaf = fmt::format("/{}-{}",kSink,kSrc); // node for column
-                this->h5_.write(corrK_,std::string(basenode_)+node+leaf);  // write out the diagonal
-            }
-        } // for kSrc
-	  }else{
-        NSL::Logger::info("Config #{} already has particle diagonal, skipping... ", cfgID);
-    }
-	}
-
-	PiSigma = true; // reset bool for the holes. . .
-	
-	// now repeat for hole species
-	species_ = NSL::Hubbard::Hole;
-		
-	// populate the fermion matrix using the free configuration
-    hfm_.populate(phi_,species_);
-
-	// calculate column
-    if ((phi_ == Type(0)).all()) { // if non-interacting
-        node = fmt::format("/NonInteracting/propagator/hole/invM[t,{}]",tsrc); // node for column
-    }else{
-        node = fmt::format("/markovChain/{}/propagator/hole/invM[t,{}]",cfgID,tsrc); // node for column
-    }
-	if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	   if (PiSigma) {
-	      // populate the fermion matrix using the free configuration
-    	      hfm_.populate(phi_,species_);
-	      calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	   }
-       measureColumn(tsrc);
-       for (int kSrc=0; kSrc<kDim; kSrc++ ) {
-            for (int kSink=0; kSink<kDim; kSink++) {
-                for (int sigmaSink=0; sigmaSink<bDim; sigmaSink++) {
-                    for (int sigmaSrc=0; sigmaSrc<bDim; sigmaSrc++) {
-                        corrK_(NSL::Slice(),sigmaSink,sigmaSrc) = NSL::LinAlg::inner_product( wallSources(kSink,sigmaSink,NSL::Slice()) , NSL::LinAlg::mat_mul(corr_, wallSources(kSrc,sigmaSrc,NSL::Slice())),1);
-                    }
-                }
-                leaf = fmt::format("/{}-{}",kSink,kSrc); // node for column
-                this->h5_.write(corrK_,std::string(basenode_)+node+leaf);  // write out the column
-            }
-        } // for kSrc
-	   
-	}else{
-        NSL::Logger::info("Config #{} already has hole columns, skipping... ", cfgID);
-    }
-
-	// calculate row
-    if ((phi_ == Type(0)).all()) { // if non-interacting
-        node = fmt::format("/NonInteracting/propagator/hole/invM[{},t]",tsrc); // node for row
-    }else{
-        node = fmt::format("/markovChain/{}/propagator/hole/invM[{},t]",cfgID,tsrc); // node for row
-    }
-	if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	   if (PiSigma) {
-	      // populate the fermion matrix using the free configuration
-    	      hfm_.populate(phi_,species_);
-	      calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	   }
-	   measureRow(tsrc);
-       for (int kSrc=0; kSrc<kDim; kSrc++ ) {
-            for (int kSink=0; kSink<kDim; kSink++) {
-                for (int sigmaSink=0; sigmaSink<bDim; sigmaSink++) {
-                    for (int sigmaSrc=0; sigmaSrc<bDim; sigmaSrc++) {
-                        corrK_(NSL::Slice(),sigmaSink,sigmaSrc) = NSL::LinAlg::inner_product( wallSources(kSink,sigmaSink,NSL::Slice()) , NSL::LinAlg::mat_mul(corr_, wallSources(kSrc,sigmaSrc,NSL::Slice())),1);
-                    }
-                }
-                leaf = fmt::format("/{}-{}",kSink,kSrc); // node for row
-                this->h5_.write(corrK_,std::string(basenode_)+node+leaf);  // write out the row
-            }
-        } // for kSrc
-    }else{
-        NSL::Logger::info("Config #{} already has hole rows, skipping... ", cfgID);
-    }
-
-	if(tsrc==0) { // calculate diagonal terms using tsrc=0 prefix/suffix terms
-        if ((phi_ == Type(0)).all()) { // if non-interacting
-            node = fmt::format("/NonInteracting/propagator/hole/invM[t,t]"); // node for diagonal
-        }else{
-            node = fmt::format("/markovChain/{}/propagator/hole/invM[t,t]",cfgID); // node for column
-        }
-	   if (!skip_(this->params_["overwrite"],node)) { // if node already exists (meaning this is already calculated), then skip
-	      if (PiSigma) {
-	      	 // populate the fermion matrix using the free configuration
-    	      	 hfm_.populate(phi_,species_);
-	      	 calcPiSigma(tsrc); // calculuate prefix/suffix terms with tsrc
-	      	 PiSigma = false;  // set flag to false to avoid repeating this calculation for the other terms
-	      }
-	      measureDiagonal();
-          for (int kSrc=0; kSrc<kDim; kSrc++ ) {
-            for (int kSink=0; kSink<kDim; kSink++) {
-                for (int sigmaSink=0; sigmaSink<bDim; sigmaSink++) {
-                    for (int sigmaSrc=0; sigmaSrc<bDim; sigmaSrc++) {
-                        corrK_(NSL::Slice(),sigmaSink,sigmaSrc) = NSL::LinAlg::inner_product( wallSources(kSink,sigmaSink,NSL::Slice()) , NSL::LinAlg::mat_mul(corr_, wallSources(kSrc,sigmaSrc,NSL::Slice())),1);
-                    }
-                }
-                leaf = fmt::format("/{}-{}",kSink,kSrc); // node for column
-                this->h5_.write(corrK_,std::string(basenode_)+node+leaf);  // write out the diagonal
-            }
-        } // for kSrc
-	  }else{
-        NSL::Logger::info("Config #{} already has hole diagonal, skipping... ", cfgID);
-    }
-      }
-
-    } // tsrc
-      
-} // measureK(Ntsrc,config);
-
+    NSL::Tensor<Type> w = wallSources_();
+    measureProjected_("momentum", w, NumberTimeSources, cfgID);
+} // measureK(Ntsrc, cfgID)
 
 template<
     NSL::Concept::isNumber Type,
     NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType,
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
-void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureK(){
-    NSL::Logger::info("Start Measuring Momentum Hubbard::FermionPropagator");
+void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureEigenbasis(NSL::size_t NumberTimeSources, NSL::size_t cfgID){
+    setupEigenbasis_();
+    measureProjected_("eigenbasis", eigSources_, NumberTimeSources, cfgID);
+} // measureEigenbasis(Ntsrc, cfgID)
 
-    // This is the default basenode we used so far
-    // ToDo: this should go into the const
+template<
+    NSL::Concept::isNumber Type,
+    NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType,
+    NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
+>
+void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureEigenbasis(NSL::size_t startConfig){
+    NSL::Logger::info("Start measuring hopping-eigenbasis projected propagators (Hubbard::FermionPropagator)");
+    setupEigenbasis_();
 
-    // write the non interacting correlator 
-    std::string node;
-/*    if (species_ == NSL::Hubbard::Particle){
-          node = "/NonInteracting/propagator/particle/invM[t,t]";
-    } else {
-          node = "/NonInteracting/propagator/hole/invM[t,t]";
-    }
-    // this is a shortcut, we don't need to calculate the non-interacting 
-    // correlators if we won't update the file
-    if(!skip_(this->params_["overwrite"],node)) {
-        // measure the non-interacting theory
-        // U = 0 <=> phi = 0
-        phi_ = Type(0);
-    
-        // this stores the result in corr_
-        //measure(1);
+    // free theory: phi = 0, source time 0
+    phi_ = Type(0);
+    measureEigenbasis(1, 0);
 
-        // write the calculated correlator to file
-       h5_.write(corr_,std::string(basenode_)+node);
-    } else {
-        NSL::Logger::info("Non-interacting invM[t,t] already exists");
-    }
-*/
+    const NSL::size_t NumberTimeSources = this->params_["Number Time Sources"].template to<NSL::size_t>();
+    forConfigurations_(startConfig, [&](NSL::size_t cfgID){ measureEigenbasis(NumberTimeSources, cfgID); });
+} // measureEigenbasis(startConfig)
 
-    // need to finish calculating non-interacting propagator for rows and columns!!!
+template<
+    NSL::Concept::isNumber Type,
+    NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType,
+    NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
+>
+void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureK(NSL::size_t startConfig){
+    NSL::Logger::info("Start measuring momentum-projected propagators (Hubbard::FermionPropagator)");
 
-    // write the momenta out
-    if (!h5_.exist(std::string(basenode_)+"/Momenta")){
-        NSL::Tensor<double> momenta = params_["momenta"];
-        this->h5_.write(momenta,std::string(basenode_)+"/Momenta");
-    }
+    NSL::Tensor<Type> w = wallSources_();
+    writeMomentumMeta_(w);
 
-    // write the non interacting correlator 
-    node = "/NonInteracting/propagator";
-    // this is a shortcut, we don't need to calculate the non-interacting 
-    // correlators if we won't update the file
-    if(!skip_(this->params_["overwrite"],node)) {
-        // measure the non-interacting theory
-    	// U = 0 <=> phi = 0
-    	phi_ = Type(0);
+    // free theory: phi = 0, source time 0
+    phi_ = Type(0);
+    measureK(1, 0);
 
-    	measureK(1,0);
-    }else{
-        NSL::Logger::info("Non-interacting two-body propagator already exists");
-    }
-
-    // Interacting Correlators
-    // Initialize memory for the configurations
-     // get the range of configuration ids from the h5file
-    auto [minCfg, maxCfg] = this->h5_.getMinMaxConfigs(std::string(basenode_)+"/markovChain");
-    NSL::size_t saveFreq = this->params_["save frequency"];
-    
-    NSL::Logger::info("Found trajectories: {} to {} with save frequency {}",
-        minCfg, maxCfg, saveFreq
-    );
-
-    for (NSL::size_t cfgID = minCfg; cfgID<=maxCfg; ++cfgID){
-
-        NSL::Logger::info("Calculating Correlator on {}/{}", cfgID, maxCfg);
-
-        // read configuration 
-        this->h5_.read(phi_,fmt::format("{}/markovChain/{}/phi",std::string(basenode_),cfgID));
-
-        // compute the correlator for the differen time sources
-        measureK(this->params_["Number Time Sources"], cfgID);
-    } // for cfgID
-
-} // measureK()
+    const NSL::size_t NumberTimeSources = this->params_["Number Time Sources"].template to<NSL::size_t>();
+    forConfigurations_(startConfig, [&](NSL::size_t cfgID){ measureK(NumberTimeSources, cfgID); });
+} // measureK(startConfig)
 
 
 template<
@@ -703,48 +559,37 @@ template<
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureDiagonal(){
     NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
     NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
-    const NSL::Device device = this->phi_.device();
 
     // t=0 term
     { auto s = NSL::LinAlg::solve(SIGMA_V_(0,NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(0,NSL::Ellipsis())), false);
       NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
-      std::tie( Qnew_, Dnew_, Vnew_ ) = NSL::LinAlg::udt( s ); }
+      std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
 
     invAp1F_Ut_(0,NSL::Ellipsis()) = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
     invAp1F_Tt_(0,NSL::Ellipsis()) = NSL::LinAlg::adjoint_view(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
 
     corr_(0,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(invAp1F_Ut_(0,NSL::Ellipsis()),invAp1F_Tt_(0,NSL::Ellipsis()));
 
-// std::cout << "get to here8" << std::endl;
-
     vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(PI_V_(NSL::Slice(0,Nt-1),NSL::Ellipsis()),SIGMA_U_(NSL::Slice(1,Nt),NSL::Ellipsis()));
-	// vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(NSL::LinAlg::diag_embed(PI_D_(NSL::Slice(0,Nt-1),NSL::Ellipsis())),vut_(NSL::Slice(1,Nt),NSL::Ellipsis()));
     vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) *= PI_D_(NSL::Slice(0,Nt-1),NSL::Ellipsis()).expand_view(Nx,2);
-	// vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vut_(NSL::Slice(1,Nt),NSL::Ellipsis()),NSL::LinAlg::diag_embed(SIGMA_D_(NSL::Slice(1,Nt),NSL::Ellipsis())));
     vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) *= SIGMA_D_(NSL::Slice(1,Nt),NSL::Ellipsis()).expand_view(Nx,1);
 
-// std::cout << "get to here10" << std::endl;
     if (!this->hfm_.stabilityMethod.compare("SVD")) {
 	   std::tie( uut_,ddt_,vvt_ ) = NSL::LinAlg::svd(vut_);
 	} else { //(!this->hfm_.stabilityMethod.compare("QR")) {
-	   std::tie( uut_,ddt_,vvt_ ) = NSL::LinAlg::udt(vut_);
+	   std::tie( uut_,ddt_,vvt_ ) = PropagatorTools::udt(vut_);
 	}
-// std::cout << "get to here11" << std::endl;
 
     Fk_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(PI_U_(NSL::Slice(0,Nt-1),NSL::Ellipsis()),uut_(NSL::Slice(1,Nt),NSL::Ellipsis()));
     Fk_Dt_(NSL::Slice(1,Nt),NSL::Ellipsis()) = ddt_(NSL::Slice(1,Nt),NSL::Ellipsis());
 	Fk_Vt_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vvt_(NSL::Slice(1,Nt),NSL::Ellipsis()),SIGMA_V_(NSL::Slice(1,Nt),NSL::Ellipsis()));
-// std::cout << "get to here12" << std::endl;
     { auto s = NSL::LinAlg::solve(Fk_Vt_(NSL::Slice(1,Nt),NSL::Ellipsis()), NSL::LinAlg::adjoint_view(Fk_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis())), false);
       NSL::LinAlg::add_diagonal(s, Fk_Dt_(NSL::Slice(1,Nt),NSL::Ellipsis()));
-      std::tie( Qnewtt_, Dnewtt_, Vnewtt_ ) = NSL::LinAlg::udt( s ); }
-// std::cout << "get to here13" << std::endl;
+      std::tie( Qnewtt_, Dnewtt_, Vnewtt_ ) = PropagatorTools::udt( s ); }
     invAp1F_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnewtt_, Fk_Vt_(NSL::Slice(1,Nt),NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnewtt_));
     invAp1F_Tt_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::adjoint_view(NSL::LinAlg::mat_mul( Fk_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()), Qnewtt_ ));
     
 	corr_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(invAp1F_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()),invAp1F_Tt_(NSL::Slice(1,Nt),NSL::Ellipsis()));
-
-// std::cout << "get to here9" << std::endl;
 } // measureDiagonal()
 
 template<
@@ -754,14 +599,11 @@ template<
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureRow(NSL::size_t tsrc){
     NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
-    NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
-    const NSL::Device device = this->phi_.device();
 
-// std::cout << "get to here7" << std::endl;
     // t=0 term
     { auto s = NSL::LinAlg::solve(SIGMA_V_(0,NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(0,NSL::Ellipsis())), false);
       NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
-      std::tie( Qnew_, Dnew_, Vnew_ ) = NSL::LinAlg::udt( s ); }
+      std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
 
     invAp1F_Ut_(0,NSL::Ellipsis()) = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
     invAp1F_Tt_(0,NSL::Ellipsis()) = NSL::LinAlg::adjoint_view(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
@@ -777,49 +619,13 @@ I_D_(NSL::Slice(0,Nt-1),NSL::Ellipsis())),PI_V_(NSL::Slice(0,Nt-1),NSL::Ellipsis
     if (!this->hfm_.stabilityMethod.compare("SVD")) {
            std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::svd(vut_);
     } else { // (!this->hfm_.stabilityMethod.compare("QR")) {
-           std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::udt(vut_);
+           std::tie( Qnewt_, Dnewt_, Vnewt_ ) = PropagatorTools::udt(vut_);
     }
 
     invAp1F_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(SIGMA_U_(NSL::Slice(1,Nt),NSL::Ellipsis()),NSL::LinAlg::solve(Vnewt_(NSL::Slice(\
 1,Nt),NSL::Ellipsis()),NSL::LinAlg::diag_embed(1./Dnewt_(NSL::Slice(1,Nt),NSL::Ellipsis()))));
     invAp1F_Tt_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( PI_U_(NSL::Slice(0,Nt-1),NSL::Ellipsis()), Qnewt_(NSL::Sli\
 ce(1,Nt),NSL::Ellipsis())));
-
-/***
-    // Nt/2<t<Nt
-    vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::solve(SIGMA_V_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()), NSL::LinAlg::adjoint_view(PI_U_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis())), false) * (1./SIGMA_D_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis())).expand_view(Nx,1);
-	vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()),NSL::LinAlg::solve(PI_V_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis())), false ));
-	NSL::LinAlg::add_diagonal(vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()), PI_D_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis()));
-
-    // 1<t<Nt/2
-    vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(SIGMA_V_(NSL::Slice(1,Nt/2),NSL::Ellipsis()),PI_U_(NSL::Slice(0,Nt/2-1),NSL::Ellipsis()));
-	vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) *= PI_D_(NSL::Slice(0,Nt/2-1),NSL::Ellipsis()).expand_view(Nx,1);
-	vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()),PI_V_(NSL::Slice(0,Nt/2-1),NSL::Ellipsis()));
-	vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()),SIGMA_U_(NSL::Slice(1,Nt/2),NSL::Ellipsis()));
-	NSL::LinAlg::add_diagonal(vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()), 1./SIGMA_D_(NSL::Slice(1,Nt/2),NSL::Ellipsis()));
-
-
-
-    if (!this->hfm_.stabilityMethod.compare("SVD")) {
-	   std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::svd(vut_);
-	} else { //(!this->hfm_.stabilityMethod.compare("QR")) {
-	   std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::udt(vut_);
-	}
-
-
-
-    // Nt/2<t<Nt
-    invAp1F_Ut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnewt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()), PI_V_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnewt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis())));
-    invAp1F_Tt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::adjoint_view(NSL::LinAlg::mat_mul( PI_U_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis()), Qnewt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) ));
-
-    // 1<t<Nt/2
-    if (!this->hfm_.stabilityMethod.compare("SVD")) {
-	   invAp1F_Ut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(SIGMA_U_(NSL::Slice(1,Nt/2),NSL::Ellipsis()),NSL::LinAlg::adjoint_view(Vnewt_(NSL::Slice(1,Nt/2),NSL::Ellipsis())));
-	} else { //(!this->hfm_.stabilityMethod.compare("QR")) {
-	   invAp1F_Ut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::solve_triangular(Vnewt_(NSL::Slice(1,Nt/2),NSL::Ellipsis()), SIGMA_U_(NSL::Slice(1,Nt/2),NSL::Ellipsis()), false) * (1./Dnewt_(NSL::Slice(1,Nt/2),NSL::Ellipsis())).expand_view(Nx,1);
-	}
-    invAp1F_Tt_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint_view(Qnewt_(NSL::Slice(1,Nt/2),NSL::Ellipsis())), SIGMA_V_(NSL::Slice(1,Nt/2),NSL::Ellipsis()));
-***/
 
     for (int t=1;t<Nt;t++){ // t>0 terms
 
@@ -841,14 +647,12 @@ template<
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureColumn(NSL::size_t tsrc){
     NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
-    NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
-    const NSL::Device device = this->phi_.device();
 
 
     // t=0 term
     { auto s = NSL::LinAlg::solve(SIGMA_V_(0,NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(0,NSL::Ellipsis())), false);
       NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
-      std::tie( Qnew_, Dnew_, Vnew_ ) = NSL::LinAlg::udt( s ); }
+      std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
 
     invAp1F_Ut_(0,NSL::Ellipsis()) = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
     invAp1F_Tt_(0,NSL::Ellipsis()) = NSL::LinAlg::adjoint_view(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
@@ -864,7 +668,7 @@ d(SIGMA_D_(NSL::Slice(1,Nt),NSL::Ellipsis())),SIGMA_V_(NSL::Slice(1,Nt),NSL::Ell
    if (!this->hfm_.stabilityMethod.compare("SVD")) {
            std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::svd(vut_); 
     } else { // (!this->hfm_.stabilityMethod.compare("QR")) {
-           std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::udt(vut_);
+           std::tie( Qnewt_, Dnewt_, Vnewt_ ) = PropagatorTools::udt(vut_);
     }
 
 
@@ -872,53 +676,6 @@ d(SIGMA_D_(NSL::Slice(1,Nt),NSL::Ellipsis())),SIGMA_V_(NSL::Slice(1,Nt),NSL::Ell
 ce(1,Nt),NSL::Ellipsis()),NSL::LinAlg::diag_embed(1./Dnewt_(NSL::Slice(1,Nt),NSL::Ellipsis()))));
     invAp1F_Tt_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SIGMA_U_(NSL::Slice(1,Nt),NSL::Ellipsis()), Qnewt_(NSL\
 ::Slice(1,Nt),NSL::Ellipsis())));
-
-/***
-// 1<t<Nt/2
-    // vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(NSL::LinAlg::solve(PI_V_(NSL::Slice(0,Nt/2-1),NSL::Ellipsis()), NSL::LinAlg::adjoint(SIGMA_U_(NSL::Slice(1,Nt/2),NSL::Ellipsis())), false ),NSL::LinAlg::diag_embed(1./PI_D_(NSL::Slice(0,Nt/2-1),NSL::Ellipsis())));
-    // auto A = NSL::LinAlg::solve(PI_V_(NSL::Slice(0,Nt/2-1),NSL::Ellipsis()), NSL::LinAlg::adjoint(SIGMA_U_(NSL::Slice(1,Nt/2),NSL::Ellipsis())), false );
-    // auto d = 1./PI_D_(NSL::Slice(0,Nt/2-1), NSL::Ellipsis());
-
-    // std::cerr << "A: " << A.shape(0) << " " << A.shape(1) << " " << A.shape(2) << "\n";
-    // std::cerr << "d: " << d.shape(0) << " " << d.shape(1) << "\n";
-    // std::cerr << "NX: " << Nx << "\n";
-
-    vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::solve(PI_V_(NSL::Slice(0,Nt/2-1),NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(NSL::Slice(1,Nt/2),NSL::Ellipsis())), false ) * (1./PI_D_(NSL::Slice(0,Nt/2-1),NSL::Ellipsis())).expand_view(Nx,1);
-	vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()),NSL::LinAlg::solve(SIGMA_V_(NSL::Slice(1,Nt/2),NSL::Ellipsis()), NSL::LinAlg::adjoint_view(PI_U_(NSL::Slice(0,Nt/2-1),NSL::Ellipsis())), false ));
-	NSL::LinAlg::add_diagonal(vut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()), SIGMA_D_(NSL::Slice(1,Nt/2),NSL::Ellipsis()));
-// exit(0);
-// std::cout << "get to here5" << std::endl;
-    // Nt/2<t<Nt
-    vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(PI_V_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis()),SIGMA_U_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()));
-	// vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()),NSL::LinAlg::diag_embed(SIGMA_D_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis())));
-	vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) * SIGMA_D_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()).expand_view(Nx,1);
-	vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()),SIGMA_V_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()));
-	vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()),PI_U_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis()));
-	NSL::LinAlg::add_diagonal(vut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()), 1./PI_D_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis()));
-
-// std::cout << "get to here6" << std::endl;
-
-    if (!this->hfm_.stabilityMethod.compare("SVD")) {
-	   std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::svd(vut_);
-	} else { //(!this->hfm_.stabilityMethod.compare("QR")) {
-	   std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::udt(vut_);
-	}
-    
-
-    
-    // 1<t<Nt/2
-    invAp1F_Ut_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnewt_(NSL::Slice(1,Nt/2),NSL::Ellipsis()), SIGMA_V_(NSL::Slice(1,Nt/2),NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnewt_(NSL::Slice(1,Nt/2),NSL::Ellipsis())));
-    invAp1F_Tt_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) = NSL::LinAlg::adjoint_view(NSL::LinAlg::mat_mul( SIGMA_U_(NSL::Slice(1,Nt/2),NSL::Ellipsis()), Qnewt_(NSL::Slice(1,Nt/2),NSL::Ellipsis()) ));
-
-    // Nt/2<t<Nt
-    if (!this->hfm_.stabilityMethod.compare("SVD")) {
-	   invAp1F_Ut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(PI_U_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis()),NSL::LinAlg::adjoint_view(Vnewt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()))) * (1./Dnewt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis())).expand_view(Nx,1);
-	} else { //(!this->hfm_.stabilityMethod.compare("QR")) {
-	//    invAp1F_Ut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(NSL::LinAlg::solve_triangular(Vnewt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()), PI_U_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis()), false),NSL::LinAlg::diag_embed(1./Dnewt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis())));
-    invAp1F_Ut_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::solve_triangular(Vnewt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()), PI_U_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis()), false) * (1./Dnewt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis())).expand_view(Nx,1);
-	}
-    invAp1F_Tt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint_view(Qnewt_(NSL::Slice(Nt/2,Nt),NSL::Ellipsis())), PI_V_(NSL::Slice(Nt/2-1,Nt-1),NSL::Ellipsis()));
-***/
 
     for (int t=1;t<Nt;t++){ // t>0 terms
 
@@ -979,7 +736,7 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::calcPiSigma(NSL::siz
       	  vu_ = NSL::LinAlg::mat_mul(PI_V_(t,NSL::Ellipsis()),PI_U_(t-1,NSL::Ellipsis()));
       	  vu_ *= PI_D_(t,NSL::Ellipsis()).expand_view(Nx, 1);   // O(Nx^2) left-scale
       	  vu_ *= PI_D_(t-1,NSL::Ellipsis()).expand_view(Nx, 0); // O(Nx^2) right-scale
-      	  std::tie( uu_,dd_,vv_ ) = NSL::LinAlg::udt(vu_);
+      	  std::tie( uu_,dd_,vv_ ) = PropagatorTools::udt(vu_);
       	  PI_U_(t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(PI_U_(t,NSL::Ellipsis()),uu_);
 	  PI_D_(t,NSL::Ellipsis()) = dd_;
 	  PI_V_(t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vv_,PI_V_(t-1,NSL::Ellipsis()));
@@ -988,7 +745,7 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::calcPiSigma(NSL::siz
 	  vu_ = NSL::LinAlg::mat_mul(SIGMA_V_(Nt-t,NSL::Ellipsis()),SIGMA_U_(Nt-1-t,NSL::Ellipsis()));
 	  vu_ *= SIGMA_D_(Nt-1-t,NSL::Ellipsis()).expand_view(Nx, 0); // O(Nx^2) right-scale
 	  vu_ *= SIGMA_D_(Nt-t,NSL::Ellipsis()).expand_view(Nx, 1);   // O(Nx^2) left-scale
-	  std::tie( uu_,dd_,vv_ ) = NSL::LinAlg::udt(vu_);
+	  std::tie( uu_,dd_,vv_ ) = PropagatorTools::udt(vu_);
 	  SIGMA_U_(Nt-1-t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(SIGMA_U_(Nt-t,NSL::Ellipsis()),uu_);
 	  SIGMA_D_(Nt-1-t,NSL::Ellipsis()) = dd_;
 	  SIGMA_V_(Nt-1-t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vv_,SIGMA_V_(Nt-1-t,NSL::Ellipsis()));

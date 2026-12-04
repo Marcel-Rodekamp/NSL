@@ -43,6 +43,91 @@ cmake -DCMAKE_BUILD_TYPE=Debug ..
 make
 ```
 
+### Build on macOS with Homebrew (tested)
+
+These commands were run exactly as written on a fresh clone on 2026-11-17:
+macOS 26.6 on Apple silicon, Homebrew `cmake` 4.4.5, `ninja` 1.13.2, `hdf5` 2.2.0,
+`pytorch` 2.15.0, Apple clang 21. Configuring took 27 s, compiling everything 6 min on 8 cores,
+the tests 2.5 min.
+
+```sh
+# 1. tools and libraries (once); Apple's compiler comes with the Xcode command line tools
+#    (`xcode-select --install` if `clang --version` fails)
+brew install cmake ninja hdf5 pytorch
+
+# 2. the code (or cd into your existing checkout)
+git clone https://github.com/Marcel-Rodekamp/NSL.git
+cd NSL
+git checkout newMeasurements
+
+# 3. configure a Release build in ./build; this downloads Catch2, HighFive, spdlog,
+#    yaml-cpp and CLI11 on the first run
+cmake --fresh -S . -B build -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DTorch_DIR="$(brew --prefix)/share/cmake/Torch" \
+      -DHIGHFIVE_USE_BOOST=OFF \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+
+# 4. compile everything ...
+cmake --build build -j 8
+#    ... or only the programs you need
+cmake --build build -j 8 --target propagator autotune_RadialMCMC_PPP
+
+# 5. run the tests
+ctest --test-dir build -j 4
+```
+
+The programs are then in `build/Executables/` (e.g. `build/Executables/Hubbard/propagator`,
+`build/Executables/PPP/autotune_RadialMCMC_PPP`), the tests in `build/Tests/`.
+After `git pull`, step 4 alone recompiles what changed.
+
+Why the options:
+
+* `Torch_DIR` points CMake to Homebrew's `libtorch`.
+* `HIGHFIVE_USE_BOOST=OFF`: otherwise HighFive looks for Boost components that NSL does not use.
+* `CMAKE_POLICY_VERSION_MINIMUM=3.5`: CMake 4 refuses the old `cmake_minimum_required` of the
+  downloaded HighFive; this lets it configure anyway.
+* `--fresh` discards an existing CMake cache. Use it (i.e. repeat steps 3 and 4) after
+  `brew upgrade` has updated `pytorch`, `hdf5` or their dependencies; an old build directory
+  otherwise links against libraries that no longer exist.
+* CMake picks Apple's compiler (`/usr/bin/c++`) even when Homebrew's LLVM `clang++` comes first in
+  `PATH`; that is the tested setup. If you have set `CC`/`CXX` to another compiler, unset them.
+
+All 46 tests pass (macOS, Debug build, December 2026). `test_CG`, `test_LinAlg_matvec` and
+`test_leapfrog` use unseeded random input and can still fail now and then; rerun them before
+suspecting a bug.
+
+The Python tools in `Executables/PPP/python` need
+`python3 -m pip install numpy scipy h5py pyyaml matplotlib`.
+
+### Build on JURECA (JSC, project cjjsc37)
+
+The NSL environment on JURECA is `nsl_v2`: the modules of the current software stage, Stages/2026 (GCC 14.3,
+Python 3.13 with numpy, scipy, h5py and matplotlib, PyTorch 2.9.1, HDF5 1.14.6, Jupyter, CMake, Ninja), and a
+Python venv on top of them. Load it in every shell and job script that builds or runs NSL or its Python tools:
+
+```sh
+source /p/project1/cjjsc37/software/venvs/nsl_v2/bin/activate
+```
+
+A Release build with it (tested on 2026-11-24; configuring needs a login node, because CMake downloads the
+dependencies and the compute nodes have no internet access):
+
+```sh
+source /p/project1/cjjsc37/software/venvs/nsl_v2/bin/activate
+cmake -S path/to/NSL -B /p/project1/cjjsc37/$USER/NSL/build_stage2026 -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DTorch_DIR="$(python3 -c 'import torch, os; print(os.path.join(os.path.dirname(torch.__file__), "share/cmake/Torch"))')" \
+      -DHIGHFIVE_USE_BOOST=OFF \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake --build /p/project1/cjjsc37/$USER/NSL/build_stage2026 -j 16
+```
+
+`/p/project1/cjjsc37/software/venvs/build_nsl_stage2026.sh configure|build` runs the same steps (with the HighFive
+examples, documentation and tests switched off), and `make_nsl_v2.sh` in the same directory shows how the
+environment was made. When JSC replaces the software stage, make a new venv and build directory in the same way
+instead of changing `nsl_v2`; `nsl_v1` (Stages/2025) stays for the builds made with it.
+
 ### Prerequisites
 
 Sometimes a few things are needed before the build can work.
@@ -155,6 +240,8 @@ Now you can use the quick build to compile NSL, don't forget to specify `Torch_D
 
 #### 2. macOS 
 
+For a tested Homebrew setup see *Build on macOS with Homebrew (tested)* above.
+
 Ensure that your clang version matches one of the above.
 
 PyTorch can be installed using `pip3`
@@ -180,7 +267,69 @@ This should install an Ubuntu 20.04 kernel, hence further prerequisites can be f
 
 ## Autotuner
 
-The autotuner in the base directory **autotuner8** will run out of the box w/o any extra compilation.
+The HMC programs `autotune_RadialMCMC_PPP`, `autotune_RadialMCMC` and `autotune_RadialMCMC_SpinBasis` choose the
+number of molecular dynamics steps (Nmd) themselves. With `HMC: autotune: true` (the default), run the program once;
+it thermalizes, tunes Nmd on the thermalized chain, and generates the Markov chain with the tuned Nmd
+(`src/NSL/MarkovChain/autotune.tpp`):
+
+1. **Start and thermalization.** The run starts from φ = 0 (`HMC: start: cold`) or from a sample of the gauge
+   action (`start: gaussian`).
+   * **Cold is the default.** A Gaussian start lies in a rough, slowly relaxing region: on a 140-site ribbon it
+     needed Nmd ≥ 40 and chains stayed stuck, while a cold start thermalized in one trajectory at Nmd = 6.
+   * **The exception is a plain run with the leapfrog.** There, from φ = 0, the leapfrog error of the quadratic
+     part does not average out and grows like V·ε²: ΔH ≈ 4 for perylene at Nmd = 10, with no trajectory accepted.
+     When Nmd is tuned, one doubling of Nmd removes this.
+
+   The run then performs `HMC: Ntherm` updates, beginning at `Leapfrog: Nmd` (default 10). Nmd doubles when at
+   most 5% (2 of 50) of the last 50 trajectories at the current Nmd were accepted, i.e. when the chain does not
+   move. Clusters of spikes do not trigger it: equilibrium perylene chains had up to 27 rejections in a row, but
+   accepted at least 4 of any 50 trajectories, and a larger Nmd does not remove such clusters.
+2. **Tuning.** A trajectory with ΔH > 3 is a *spike*; the others form the *bulk*.
+   * For a second-order integrator, the bulk acceptance follows P_b = erfc((N₀/Nmd)²/2), with one constant
+     *step scale* N₀. It was found constant over Nmd for benzene, perylene and a 140-site zigzag ribbon.
+   * Batches of 20 trajectories estimate N₀. The tuner moves to the Nmd with P_b = 0.85 and stops once that Nmd
+     has 50 bulk trajectories.
+   * If more than 10% of its trajectories are spikes, the tuner runs Nmd and 1.5·Nmd alternately on the same
+     chain. It keeps the one with the lower cost per independent configuration, (Nmd + 1)·(2/P − 1) MD steps,
+     where P is the mean acceptance. The cost is counted in steps, not seconds, so that a seeded run always makes
+     the same choice.
+3. **Production.** The program generates `HMC: Nconf` configurations with the tuned Nmd. It then writes
+   diagnostics: acceptance, spike fraction, bulk acceptance, and ⟨e^−ΔH⟩, which is 1 for a correct integrator.
+
+Every tuning trajectory and the result are recorded in `<name>/Meta/autotune`, the diagnostics in
+`<name>/Meta/diagnostics`, and the Nmd used in `<name>/Meta/params/nMD`. All steps can be stopped safely
+and are continued by running the same command again (see below).
+
+On perylene (β = 20, Nt = 80, Fourier acceleration) the tuning takes 80–200 trajectories (about 600–1,400 MD
+steps) and finds Nmd = 6. The legacy tuner spends about 280 trajectories plus 500 thermalization trajectories
+that it then discards (about 6,000 MD steps).
+
+Optional settings (yml block `Autotune:`, defaults shown):
+
+```yaml
+Autotune:
+  target bulk acceptance: 0.85
+  spike threshold: 3          # dH above which a trajectory is a spike
+  batch: 20                   # trajectories per tuning batch
+  min trajectories: 50        # bulk trajectories needed at the final Nmd (and per candidate in the comparison)
+  tolerance: 0.1              # the search stops when the proposed Nmd is within 10% of the current one
+  max trajectories: 2000      # budget of tuning trajectories
+  spike fraction: 0.1         # above it, Nmd and 1.5 Nmd are compared by cost
+  escalate after: 50          # thermalization: double Nmd when at most 5% of the last 50 trajectories at
+                              # the current Nmd were accepted
+  max Nmd: 4096
+  checkpoint every: 10        # trajectories between checkpoints
+```
+
+`HMC: autotune: false` is a plain run with the fixed `Leapfrog: Nmd` (and exactly `Ntherm` thermalization updates).
+`HMC: seed` makes a run reproducible.
+
+**Legacy autotuner.** `autotuner8/autotuner.py` still works and is kept for comparison. It sets
+`NSL_AUTOTUNE_PROTOCOL=legacy`, so the executables follow its one-trajectory-per-call protocol (`HMC: autotune:
+legacy` does the same). The batch scripts in `autotuner8/batch-scripts` run the executable directly unless
+`AUTOTUNER=python` is set in `env.sh`. The rest of this section concerns only the legacy script.
+
+The legacy autotuner in the base directory **autotuner8** will run out of the box w/o any extra compilation.
 However, it will use an in-house pythone routine for calculating the skew-normal distribution at the upper tail end of the distribution.
 The reason for this is that scipy's implementation of the skew-normal distribution is buggy in this regime! See [here](https://github.com/scipy/scipy/issues/7746).
 
@@ -193,6 +342,38 @@ To install this code, do the following:
 * run > f2py -c -m owens owens.f90
 
 That should make the binding!
+
+## Stopping runs safely (SLURM walltime)
+
+Every executable that calls `NSL::init` handles three signals (see `src/NSL/stop.hpp`):
+
+* **SIGUSR1**: finish the current HMC trajectory (or the current propagator component), store it,
+  and stop.
+* **SIGTERM, SIGINT**: stop at once. If an HDF5 write is in progress, it is completed and flushed
+  first, so everything stored before the stop is complete.
+
+A run stopped this way exits with code **75** ("stopped early, resumable"); running the same command
+again continues where it stopped:
+
+* HMC chains continue from the last stored configuration.
+* A plain-run thermalization stopped by SIGUSR1 is stored in `<name>/thermalization` and continued.
+  After SIGTERM it starts again.
+* `propagator` measures the components that are not yet stored.
+* `autotuner8/autotuner.py` passes the signal on to the running call and exits with code 75.
+
+In a SLURM batch script, ask for the warning some time before the walltime:
+
+```sh
+#SBATCH --signal=USR1@600
+```
+
+Write it without `B:`, so that the `srun` job step receives the signal. The margin (here 600 s) must exceed the time of one
+trajectory (times `save frequency`) or of one measured component. `autotuner8/batch-scripts/submit_chain_batch.sh`
+takes it from `STOP_MARGIN` in `env.sh`. Use it only with NSL executables, since SIGUSR1 terminates programs that do not handle it.
+
+**Failed updates.** An HMC trajectory or radial update whose energy difference is not finite is rejected,
+and its acceptance probability is stored as 0, never NaN. An update that throws an exception or yields NaN is rejected
+and logged as a warning; 10 such failures in a row abort the run with an error message and exit code 1.
 
 ## Stability routines
 
@@ -207,3 +388,9 @@ NSL can now simulate at room temperature!!!  To perform such simulations, one ne
 stability: QR
 ```
 If no stability flag is given in the yaml file, then the default stability method will be **QR**. Note that the **QR** method is a factor of 7-8 slower than **DIRECTINVERSE**.  **SVD** is even slower. When in doubt, it is recommended to always use **QR**.
+
+## Conventions
+
+* [Particle/hole basis and the sublattice sign](Documentation/Conventions/ParticleHoleBasis.md): how NSL defines
+  holes, which of spin and isospin carries the sublattice sign as a result, and the two-fermion operators of definite
+  isospin and spin.

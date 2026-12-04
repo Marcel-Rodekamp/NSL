@@ -1,7 +1,5 @@
 #include "Action/Implementations/hubbardGaugeAction.tpp"
 #include "Action/Implementations/hubbardFermiAction.tpp"
-//#include "Integrator/Impl/leapfrog.tpp"
-//#include "Integrator/Impl/leapfrogRealForce.tpp"
 #include "NSL.hpp"
 #include <ctime>
 
@@ -83,8 +81,8 @@ int main(int argc, char* argv[]){
     if (yml["HMC"]["radial scale"]){
         params["radial scale"]    = yml["HMC"]["radial scale"].as<double>();
     } else {
-        // DEFAULT: radialScale = 1/Volume
-        params["radial scale"]    = 1./(params["Nt"].to<double>()*params["Nx"].to<double>()); 
+        // DEFAULT: radialScale = 1/sqrt(Volume), the starting value recommended in arXiv:2504.01575
+        params["radial scale"]    = 1./std::sqrt(params["Nt"].to<double>()*params["Nx"].to<double>());
     }
 
     if (params["radial scale"].to<double>()==0.0){
@@ -123,7 +121,6 @@ int main(int argc, char* argv[]){
     // Initialize the action being the sum of the gauge action & fermion action
     NSL::Action::Action S = S_gauge + S_fermion;
 
-    NSL::size_t Nx =  NSL::size_t(params["Nx"]);
     NSL::size_t Nt =  NSL::size_t(params["Nt"]);
 
 

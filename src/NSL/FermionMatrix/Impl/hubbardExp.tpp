@@ -347,13 +347,13 @@ NSL::Tensor<Type> NSL::FermionMatrix::HubbardExp<Type,LatticeType>::gradLogDetM(
     
       // this gives (1+A^-1)^-1  (see eq. 2.31 of Jan-Lukas' notes in hubbardFermionAction.pdf)
       std::tie( invAp1 , V ) = NSL::LinAlg::eig(Fkt(NSL::size_t(std::pow(2,N)-1),NSL::Ellipsis()));  // calculate eigenvalue decomposition of A^{-1}
-      invAp1 += 1.;
-      invAp1 = 1./invAp1;
+      // the 1 has the precision of Type (a double 1. would leave a complex<float> invAp1 unchanged, see LinAlg::udt)
+      invAp1 += NSL::RealTypeOf<Type>(1);
+      invAp1 = NSL::RealTypeOf<Type>(1)/invAp1;
       invAp1F_(0,NSL::Ellipsis()) = NSL::LinAlg::mat_mul( V , NSL::LinAlg::solve( V,NSL::LinAlg::diag(invAp1),false ) );  // V * (1/(1+A^{-1})) * V^{-1}       
 
       // first do t=Nt-1 case
       pi_dot_(Nt-1,NSL::Slice()) = II * NSL::LinAlg::diag(
-          // NSL::LinAlg::mat_mul( FkFkFk_(0,NSL::Ellipsis()), invAp1F_(0,NSL::Ellipsis()) )
           NSL::LinAlg::mat_mul( Fkt(NSL::size_t(std::pow(2,N)-1),NSL::Ellipsis()), invAp1F_(0,NSL::Ellipsis()) )
       );
 
@@ -434,7 +434,7 @@ NSL::Tensor<Type> NSL::FermionMatrix::HubbardExp<Type,LatticeType>::gradLogDetM(
         NSL::LinAlg::add_diagonal(solve_result, Fk_Dt_);
         std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::udt( solve_result ); }
 
-      invAp1F_Ut_ = NSL::LinAlg::solve_triangular(NSL::LinAlg::mat_mul(Vnewt_, Fk_Vt_) , NSL::LinAlg::diag_embed(1./Dnewt_));
+      invAp1F_Ut_ = NSL::LinAlg::solve_triangular(NSL::LinAlg::mat_mul(Vnewt_, Fk_Vt_) , NSL::LinAlg::diag_embed(NSL::RealTypeOf<Type>(1.)/Dnewt_));
       invAp1F_Tt_ = NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint_view(Qnewt_), NSL::LinAlg::adjoint_view(Fk_Ut_)); // (AB)^H = B^H A^H: cuBLAS handles transposes natively, avoids gather copy
 
       pi_dot_ = II * NSL::LinAlg::diagonal(
@@ -496,7 +496,7 @@ NSL::Tensor<Type> NSL::FermionMatrix::HubbardExp<Type,LatticeType>::gradLogDetM(
         NSL::LinAlg::add_diagonal(solve_result, Fk_Dt_);
         std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::udt( solve_result ); }
 
-      invAp1F_Ut_ = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnewt_, Fk_Vt_) , NSL::LinAlg::diag_embed(1./Dnewt_));
+      invAp1F_Ut_ = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnewt_, Fk_Vt_) , NSL::LinAlg::diag_embed(NSL::RealTypeOf<Type>(1.)/Dnewt_));
       invAp1F_Tt_ = NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint_view(Qnewt_), NSL::LinAlg::adjoint_view(Fk_Ut_)); // (AB)^H = B^H A^H: cuBLAS handles transposes natively, avoids gather copy
 
       pi_dot_ = II * NSL::LinAlg::diagonal(
@@ -504,18 +504,6 @@ NSL::Tensor<Type> NSL::FermionMatrix::HubbardExp<Type,LatticeType>::gradLogDetM(
                                 );
 
       return pi_dot_;
-
-      /*
-       * note the line below would be appropriate if we had used SVD to stabilize the inverse
-
-       std::tie( Qnew_ , Dnew_ , Vnew_ ) = NSL::LinAlg::svd(
-      		NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint(Fkt_U_(0,NSL::Ellipsis())), NSL::LinAlg::adjoint(Fkt_V_(0,NSL::Ellipsis())) )
-		+ NSL::LinAlg::diag(Fkt_D_(0,NSL::Ellipsis())) );
-
-      
-      invAp1F_(0,NSL::Ellipsis()) = NSL::LinAlg::mat_mul( NSL::LinAlg::mat_mul(NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint(Fkt_V_(0,NSL::Ellipsis()) ), Vnew_) , NSL::LinAlg::diag(1./Dnew_) ) , NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( Fkt_U_(0,NSL::Ellipsis()), Qnew_ )) );  // V * (1/(1+A^{-1})) * V^{-1}
-      */
-
 
     }
     else {
