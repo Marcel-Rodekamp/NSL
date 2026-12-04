@@ -833,6 +833,64 @@ def pp_bins(chains, kind, sector, binsize, t=None):
     return 0.5 * (C + np.swapaxes(C, -1, -2))
 
 
+class WickChain:
+    """One file of ppp_reduce_wick.py: full correlator matrices (bins of weight * value) and one-point functions of
+    the operator sectors of an operator set (ppp_wickn)."""
+
+    def __init__(self, path, discard=0):
+        self.path = path
+        self.tag = os.path.splitext(os.path.basename(path))[0]
+        m = RUN_RE.match(self.tag)
+        self.run = m.group("run") if m else self.tag
+        with h5py.File(path, "r") as f:
+            a = f.attrs
+            if str(a.get("stage", "")) != "wick":
+                raise ValueError(f"{path} is not a ppp_reduce_wick.py file")
+            self.Nt, self.delta, self.bin = int(a["Nt"]), float(a["delta"]), int(a["bin"])
+            self.sources, self.m = np.array(a["sources"]), int(a["m"])
+            self.first_id = f["config/first_id"][()]
+            self.sectors = {s: dict(labels=[x.decode() if isinstance(x, bytes) else str(x) for x in g["labels"][()]],
+                                    **{k: g[k][()] for k in ("charge", "twoS", "twoM")})
+                            for s, g in f["sectors"].items()}
+        self.skip = -(-int(discard) // self.bin)
+        self.nbins = len(self.first_id) - self.skip
+
+    def rebin(self, binsize):
+        if binsize % self.bin:
+            raise ValueError(f"{self.tag}: bin size {binsize} is not a multiple of the {self.bin} configurations per bin")
+        return binsize // self.bin
+
+    def _read(self, node, rebin, t=None):
+        with h5py.File(self.path, "r") as f:
+            return _binned_dataset(f[node], rebin, self.skip, t)
+
+    def weights(self, rebin=1):
+        return self._read("weights", rebin)
+
+    def correlator(self, sector, rebin=1, t=None):
+        """bins of weight * <O_i(tau) O_j^+>, (nbins, Nt, n, n) complex (with t: (nbins, n, n))"""
+        return self._read(f"sectors/{sector}/correlator", rebin, t)
+
+    def expectation(self, sector, rebin=1):
+        """bins of weight * (<O_i>, <O_i^+>), (nbins, 2, n)"""
+        return self._read(f"sectors/{sector}/expectation", rebin)
+
+
+def wick_bins(chains, sector, binsize, t=None, subtract_vacuum=False, real=True):
+    """reweighted pseudo-bins of a sector's correlator matrix over the chains of a run, (nbins, Nt, n, n) (or
+    (nbins, n, n) at time slice t). subtract_vacuum: subtract <O_i><O_j^+> with the ensemble averages (operators with
+    the quantum numbers of the vacuum). real: the real part, symmetrized (Hermitian operator bases at mu = 0)."""
+    w = np.concatenate([c.weights(c.rebin(binsize)) for c in chains])
+    C = reweight(np.concatenate([c.correlator(sector, c.rebin(binsize), t) for c in chains]), w)
+    if subtract_vacuum:
+        ex = reweight(np.concatenate([c.expectation(sector, c.rebin(binsize)) for c in chains]), w).mean(axis=0)
+        C = C - np.outer(ex[0], ex[1])
+    if real:
+        C = np.real(C)
+        C = 0.5 * (C + np.swapaxes(C, -1, -2))
+    return C
+
+
 def pair_energies(pairs, eps, channel):
     """non-interacting energies of the pair operators: exciton (c, v): eps_c - eps_v; pp (a, b): eps_a + eps_b"""
     p = np.asarray(pairs, int).reshape(-1, 2)

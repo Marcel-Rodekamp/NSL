@@ -115,6 +115,23 @@ python python/ppp_geometry.py perylene --bridge-hopping 0.9 ...   # rescale the 
   `ppp_analysis` `equaltime(binsize, real=False)`. They are periodic in `x` with period `2π/β`. The fermions see the
   real field `φ + δx`, so where the determinant has sign regions (e.g. a 4-site ring) plain HMC stays in one of them,
   as at `mu = 0`, and the results are biased: use the multi-slice bridge (and mode flips).
+* **Multi-fermion correlators** (`python/ppp_wickn.py`, `python/ppp_reduce_wick.py`): correlator matrices
+  `<O_i(s+τ) O_j^+(s)>` of operators with any number of fermion fields on a window of hopping eigenvectors:
+  one-body, excitons and pairs of definite spin, trions (`S = 1/2, 3/2`), triplet pairs (`¹TT`, `³TT`, `⁵TT`),
+  charged sectors, and their charge-conjugation images. Per configuration each term is a product of two
+  determinants (one per spin) of window-projected propagators, so no full propagator is stored:
+  1. measure `type: eigenbasis` with `fermiWindow` or `eigenvalueIndices` (`Executables/Hubbard/propagator`,
+     also on the stored fields of an existing ensemble);
+  2. build an operator set with the builders of `ppp_wickn` and `ppp_wickn.save_operator_set`;
+  3. `python ppp_reduce_wick.py run.yml --ops ops.h5 --stage1 reduced/run.h5 --bin B` (stage-1 file for the
+     bridge-link and phase weights);
+  4. `ppp_analysis.WickChain` and `wick_bins` give reweighted pseudo-bins for the GEVP.
+
+  Values are full correlators, operator-ordered at `τ = 0`, with the antiperiodic sign applied to odd operators whose
+  sink wraps around `β`. Unlike stage 2 there is no restriction to `mu = 0`; only the charge-conjugation map needs a
+  bipartite lattice at `mu = 0`. `python/test_ppp_wickn.py` checks every formula against exact Fock-space traces
+  (1 to 5 fields, wrapped sinks, complex windows and fields), the spin-tensor property of the builders, agreement with
+  `ppp_wick`, and charge conjugation.
 
 The meta data of an ensemble contains the interaction (`<name>/Meta/PPP/{form,V,...}`).
 
