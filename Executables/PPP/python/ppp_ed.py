@@ -61,6 +61,25 @@ def hopping_matrix(sysyml):
     return K
 
 
+def min_image_distances(pos, periodic=(), chunk=512):
+    """|r_x - r_y|, or with translation vectors `periodic` (the yml option `PPP: periodic`) the
+    minimum-image distance min over integers n_i of |r_x - r_y - sum_i n_i a_i|, exactly as
+    NSL::PPP::minimumImageDistance: reduce along each a_i by the nearest integer multiple, then try
+    all corrections n_i in {-1, 0, 1} (needed for non-orthogonal vectors)."""
+    pos = np.asarray(pos, float)
+    vecs = [np.asarray(v, float) for v in (periodic or [])]
+    shifts = [np.zeros(pos.shape[1])]
+    if vecs:
+        shifts = [sum(n * v for n, v in zip(ns, vecs)) for ns in itertools.product((-1, 0, 1), repeat=len(vecs))]
+    out = np.empty((len(pos), len(pos)))
+    for s in range(0, len(pos), chunk):
+        d = pos[s:s + chunk, None, :] - pos[None, :, :]
+        for v in vecs:
+            d -= np.round((d @ v) / (v @ v))[..., None] * v
+        out[s:s + chunk] = np.sqrt(np.min([((d - c) ** 2).sum(-1) for c in shifts], axis=0))
+    return out
+
+
 def interaction_matrix(yml):
     sysyml, ppp = yml["system"], yml["PPP"]
     n = int(sysyml["nions"])
@@ -73,7 +92,7 @@ def interaction_matrix(yml):
     eps = float(ppp.get("dielectric", 1.0))
     e2 = float(ppp.get("e2", E2_EV_ANGSTROM))
     pos = np.array(sysyml["positions"], dtype=float)
-    r = np.linalg.norm(pos[:, None, :] - pos[None, :, :], axis=-1)
+    r = min_image_distances(pos, ppp.get("periodic"))
     x = U * t_eV * eps * length * r / e2
     if form == "ohno":
         V = U / np.sqrt(1 + x**2)

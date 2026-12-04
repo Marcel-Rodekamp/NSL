@@ -44,6 +44,12 @@
  *  without the option. The setting is recorded in <name>/Meta/modeFlips/{proposals, modes} and may change between
  *  runs of a chain (the target does not); the acceptance is logged at the end of a run.
  *
+ *  Force algorithm (optional, top level of the yml): `force scan: tree` (the default) or `blocked`, with
+ *  `force block size: k` for blocked (no entry or 0: HubbardExp::defaultBlockSize, which keeps the condition
+ *  number of a k-slice product below e^6). Both give the same chain up to rounding. Blocked keeps about
+ *  8 Nt/k matrices of size Nx x Nx alive instead of about 20 Nt, for large lattices and GPUs; see
+ *  HubbardExp::forceScan. It needs `stability: QR` (the default).
+ *
  *  Measurements: Executables/Hubbard/propagator with `measurements: basis: charge`
  *  (position-space and/or momentum-projected propagators).
  *
@@ -225,6 +231,19 @@ static int runPPP(int argc, char* argv[]){
     if (yml["stability"] ) {
       std::string stabilityMethod = params["stability"];
       S_fermion.hfm_.stabilityMethod = stabilityMethod;// "QR", "DIRECTINVERSE", "SVD"
+    }
+
+    // force algorithm, see HubbardExp::forceScan: "tree" (default) or "blocked" (with `force block size`)
+    if (yml["force scan"]) {
+        S_fermion.hfm_.forceScan = yml["force scan"].as<std::string>();
+    }
+    if (yml["force block size"]) {
+        S_fermion.hfm_.blockSize = yml["force block size"].as<NSL::size_t>();
+    }
+    if (S_fermion.hfm_.forceScan == "blocked") {
+        NSL::Logger::info("force scan: blocked, {} time slices per block", S_fermion.hfm_.effectiveBlockSize());
+    } else {
+        NSL::Logger::info("force scan: {}", S_fermion.hfm_.forceScan);
     }
 
     // Bridge link (optional, `HMC: bridge:`): heat bath of a field shift before every trajectory, so that the
@@ -503,6 +522,10 @@ void writeMeta(LatticeType lat, NSL::Parameter & params, NSL::H5IO & h5, std::st
     writeDouble ("/Meta/PPP/lengthUnit",     ppp.lengthUnit);
     writeDouble ("/Meta/PPP/dielectric",     ppp.dielectric);
     writeDouble ("/Meta/PPP/e2",             ppp.e2);
+    if (!ppp.periodic.empty()) {
+        // translation vectors (rows, units of the length unit) of a periodic system
+        h5file.createDataSet(BASENODE+"/Meta/PPP/periodic", ppp.periodic);
+    }
     h5.write(V, BASENODE+"/Meta/PPP/V");
 }
 

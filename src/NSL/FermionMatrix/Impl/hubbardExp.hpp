@@ -12,6 +12,9 @@
 #include "../fermionMatrix.hpp"
 #include "../../Action/Implementations/hubbard.tpp"
 #include "Tensor/Factory/like.tpp"
+#include <memory>
+#include <string>
+#include <tuple>
 
 namespace NSL::FermionMatrix {
 
@@ -56,35 +59,19 @@ class HubbardExp : public FermionMatrix<Type,LatticeType> {
         phi_( lat.device(), Nt, lat.sites() ),
         phiExp_( lat.device(), Nt, lat.sites() ),
         phiExpInv_( lat.device(), Nt, lat.sites() ),
-        Fk_( lat.device(), Nt, lat.sites(), lat.sites() ),
+        // The (Nt, Nx, Nx) work buffers of the "tree" force and of the SVD/DIRECTINVERSE paths
+        // are allocated on first use (ensureTreeBuffers_), so that forceScan = "blocked" never
+        // allocates them.
         invAp1F_(lat.device(), 1, lat.sites(), lat.sites()),
         pi_dot_(lat.device(), Nt, lat.sites()),
         expKdiag_(lat.device(), lat.sites()),
         Uk_(lat.device(), lat.sites(), lat.sites()),
         Vk_(lat.device(), lat.sites(), lat.sites()),
-        Fkt_U_(lat.device(),Nt,lat.sites(),lat.sites()),
-        Fkt_D_(lat.device(),Nt,lat.sites()),
-        Fkt_V_(lat.device(),Nt,lat.sites(),lat.sites()),
-        fkt_U_(lat.device(),Nt,lat.sites(),lat.sites()),
-        fkt_D_(lat.device(),Nt,lat.sites()),
-        fkt_V_(lat.device(),Nt,lat.sites(),lat.sites()),
         uu_(lat.device(), lat.sites(), lat.sites()),
         dd_(lat.device(), lat.sites()),
         vv_(lat.device(), lat.sites(), lat.sites()),
         vu_(lat.device(), lat.sites(), lat.sites()),
-        vut_(lat.device(), Nt-1, lat.sites(), lat.sites()),
-        uut_(vut_), // alias of vut_
-        ddt_(lat.device(), Nt-1, lat.sites()),
-        vvt_(lat.device(), Nt-1, lat.sites(), lat.sites()),
-        udv_(lat.device(), lat.sites(), lat.sites()),
-        Qnewt_(Fkt_U_), // alias of Fkt_U_
-        Dnewt_(lat.device(), Nt, lat.sites()),
-        Vnewt_(fkt_U_), // alias of fkt_U_
-        Fk_Ut_(lat.device(), Nt, lat.sites(),lat.sites()),
-        Fk_Dt_(lat.device(), Nt, lat.sites()),
-        Fk_Vt_(lat.device(), Nt, lat.sites(),lat.sites()),
-        invAp1F_Ut_(fkt_U_), // alias of fkt_U_
-        invAp1F_Tt_(Fkt_U_)  // alias of Fkt_U_
+        udv_(lat.device(), lat.sites(), lat.sites())
     {}
 
     HubbardExp(NSL::Hubbard::Species species, LatticeType & lat, const NSL::size_t Nt, const Type & beta = 1.0, const Type & mu = 0.0 ):
@@ -97,35 +84,19 @@ class HubbardExp : public FermionMatrix<Type,LatticeType> {
         phi_( lat.device(), Nt, lat.sites() ),
         phiExp_( lat.device(), Nt, lat.sites() ),
         phiExpInv_( lat.device(), Nt, lat.sites() ),
-        Fk_( lat.device(), Nt, lat.sites(), lat.sites() ),
+        // The (Nt, Nx, Nx) work buffers of the "tree" force and of the SVD/DIRECTINVERSE paths
+        // are allocated on first use (ensureTreeBuffers_), so that forceScan = "blocked" never
+        // allocates them.
         invAp1F_(lat.device(), 1, lat.sites(), lat.sites()),
         pi_dot_(lat.device(), Nt, lat.sites()),
         expKdiag_(lat.device(), lat.sites()),
         Uk_(lat.device(), lat.sites(), lat.sites()),
         Vk_(lat.device(), lat.sites(), lat.sites()),
-        Fkt_U_(lat.device(),Nt,lat.sites(),lat.sites()),
-        Fkt_D_(lat.device(),Nt,lat.sites()),
-        Fkt_V_(lat.device(),Nt,lat.sites(),lat.sites()),
-        fkt_U_(lat.device(),Nt,lat.sites(),lat.sites()),
-        fkt_D_(lat.device(),Nt,lat.sites()),
-        fkt_V_(lat.device(),Nt,lat.sites(),lat.sites()),
         uu_(lat.device(), lat.sites(), lat.sites()),
         dd_(lat.device(), lat.sites()),
         vv_(lat.device(), lat.sites(), lat.sites()),
         vu_(lat.device(), lat.sites(), lat.sites()),
-        vut_(lat.device(), Nt-1, lat.sites(), lat.sites()),
-        uut_(vut_), // alias of vut_
-        ddt_(lat.device(), Nt-1, lat.sites()),
-        vvt_(lat.device(), Nt-1, lat.sites(), lat.sites()),
-        udv_(lat.device(), lat.sites(), lat.sites()),
-        Qnewt_(Fkt_U_), // alias of Fkt_U_
-        Dnewt_(lat.device(), Nt, lat.sites()),
-        Vnewt_(fkt_U_), // alias of fkt_U_
-        Fk_Ut_(lat.device(), Nt,lat.sites(),lat.sites()),
-        Fk_Dt_(lat.device(), Nt,lat.sites()),
-        Fk_Vt_(lat.device(), Nt,lat.sites(),lat.sites()),
-        invAp1F_Ut_(fkt_U_), // alias of fkt_U_
-        invAp1F_Tt_(Fkt_U_)  // alias of Fkt_U_
+        udv_(lat.device(), lat.sites(), lat.sites())
     {}
 
     HubbardExp(NSL::Hubbard::Species species, LatticeType & lat, NSL::Parameter & params):
@@ -139,6 +110,31 @@ class HubbardExp : public FermionMatrix<Type,LatticeType> {
 
     // flag for defining which stability method to use
     std::string stabilityMethod = "QR";  // options are "QR", "DIRECTINVERSE", "SVD"
+
+    //! How gradLogDetM and logDetM (stabilityMethod "QR") run through the Nt time slices.
+    /*!
+     *  - "tree" (default): binary-tree prefix scan over all Nt slices. Few sequential steps, but
+     *    about 2 (Nt + 2^ceil(log2 Nt)) + 19 Nt matrices of size Nx x Nx are alive at the peak.
+     *  - "blocked": the slices are cut into blocks of k = effectiveBlockSize() slices.
+     *    Inside a block the slice matrices B_t are multiplied without re-stabilizing; the block
+     *    products are UDT-decomposed and combined stably. The equal-time Green's function
+     *    G_t = (1 + B_t ... B_0 B_{Nt-1} ... B_{t+1})^{-1} is computed stably at the last slice
+     *    of each block and carried to the other slices by wrapping, G_{t+1} = B_{t+1} G_t B_{t+1}^{-1}.
+     *    About 8 Nt/k matrices are alive at the peak, and no (Nt, Nx, Nx) buffer is allocated.
+     *    Rounding errors grow like the condition number of a k-slice product, at most
+     *    exp(2 k |delta| rho) with rho the Gershgorin bound of the hopping matrix; the default k
+     *    keeps this below e^6.
+     */
+    std::string forceScan = "tree";
+
+    //! Slices per block for forceScan = "blocked"; 0 (default) selects defaultBlockSize().
+    NSL::size_t blockSize = 0;
+
+    //! Largest k with 2 k |delta| rho <= 6 (rho: largest absolute row sum of the hopping matrix), in [1, Nt].
+    NSL::size_t defaultBlockSize();
+
+    //! The block size forceScan = "blocked" uses: blockSize if it is positive, else defaultBlockSize(); clipped to [1, Nt].
+    NSL::size_t effectiveBlockSize();
 
     // flag for defining which basis
     std::string basis = "CHARGE";  
@@ -343,11 +339,39 @@ class HubbardExp : public FermionMatrix<Type,LatticeType> {
      **/
     NSL::Tensor<Type> F_(const NSL::Tensor<Type> & psi);
 
+    //! The (Nt, Nx, Nx) work buffers of the tree force and of the SVD/DIRECTINVERSE paths,
+    //! allocated on first use. Copies of this fermion matrix (in the action sum, the bridge link,
+    //! ...) share one TreeBuffers, as they shared the buffers allocated by the constructor before.
+    struct TreeBuffers {
+        bool allocated = false;
+        NSL::Tensor<Type> Fk, Fkt_U, Fkt_D, Fkt_V, fkt_U, fkt_D, fkt_V, vut, ddt, vvt, Dnewt, Fk_Ut, Fk_Dt, Fk_Vt;
+    };
+    std::shared_ptr<TreeBuffers> treeBuffers_ = std::make_shared<TreeBuffers>();
+
+    //! true once the member buffers (Fk_, Fkt_U_, ...) refer to the storage in treeBuffers_
+    bool treeBuffersBound_ = false;
+
+    //! Allocate the shared tree buffers if no copy has done so yet and bind the member buffers
+    //! to them, with the same storage sharing as before (e.g. uut_ shares vut_).
+    void ensureTreeBuffers_();
+
+    //! gradLogDetM for forceScan = "blocked" (see forceScan)
+    NSL::Tensor<Type> gradLogDetMBlocked_();
+
+    //! logDetM for forceScan = "blocked": log det(1 + B_{Nt-1} ... B_0) from the block products
+    Type logDetMBlocked_();
+
+    //! UDT form of the block products C_j = B_{e_j} ... B_{jk}, j = 0 .. ceil(Nt/k)-1, with
+    //! B_t = exp(sgn delta K) exp(sgn mu) diag(exp(i sgn phi_{t-1})) and e_j the last slice of block j.
+    //! Returns (U, D, V) of shapes (nb, Nx, Nx), (nb, Nx), (nb, Nx, Nx); V is unit upper triangular.
+    std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> blockProductsUDT_(NSL::size_t k);
+
     void expandInternal_(){
         phi_.expand(1);
         phiExp_.expand(1);
         phiExpInv_.expand(1);
-        Fk_.expand(1);
+        // Fk_ exists only after a DIRECTINVERSE force, which needs a 2D phi anyway
+        if (treeBuffersBound_) { Fk_.expand(1); }
         invAp1F_.expand(1);
         pi_dot_.expand(1);
     }

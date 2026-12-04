@@ -40,6 +40,7 @@ add_NSL_test(test_honeycomb Lattice/test_honeycomb.cpp)
 
 add_NSL_test(test_FermionMatrix_hermitian FermionMatrix/test_FermionMatrix_hermitian.cpp)
 add_NSL_test(test_fermionMatrixHubbardExp FermionMatrix/test_fermionMatrixHubbardExp.cpp)
+add_NSL_test(test_hubbardExp_blocked FermionMatrix/test_hubbardExp_blocked.cpp)
 add_NSL_test(test_fermionMatrixHubbardDiag FermionMatrix/test_fermionMatrixHubbardDiag.cpp)
 
 add_NSL_test(test_identity Matrix/test_identity.cpp)

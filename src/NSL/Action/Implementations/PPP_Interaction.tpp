@@ -30,8 +30,15 @@
  *    length unit: 1.4      # Angstrom per position unit  [1.4]
  *    dielectric: 2.0       # epsilon for x != y          [1.0]
  *    e2: 14.399645         # e^2/(4 pi eps0) in eV*A     [14.399645]
+ *    periodic: [[0, 0, L]] # translation vectors (position units) of a periodic system  [none]
  *    V: [[...], ...]       # only for form: explicit, Nx x Nx in units of t
  *  \endcode
+ *
+ *  With `periodic`, r_xy is the minimum-image distance: the shortest |r_x - r_y - sum_i n_i a_i|
+ *  over integers n_i, for the translation vectors a_i (one for a tube or ribbon, two for a sheet;
+ *  each with as many components as the positions). A site does not interact with its own images.
+ *  The distances are straight-line (3D chord) distances, so a tube whose positions are given on
+ *  the rolled-up cylinder needs only the axial vector.
  */
 
 #include <algorithm>
@@ -39,6 +46,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <yaml-cpp/yaml.h>
 
@@ -93,7 +101,41 @@ struct Parameters {
     double dielectric = 1.0;
     //! e^2/(4 pi eps_0) in eV Angstrom
     double e2 = e2_eV_Angstrom;
+    //! translation vectors of a periodic system (units of lengthUnit); empty: open system
+    std::vector<std::vector<double>> periodic;
 };
+
+//! Minimum-image length |d - sum_i n_i a_i| over integers n_i for the translation vectors a_i
+/*!
+ *  d is first reduced along each a_i by the nearest integer multiple; then all corrections
+ *  n_i in {-1, 0, 1} are tried, which finds the minimum for non-orthogonal vectors as well.
+ */
+inline double minimumImageDistance(std::vector<double> d, const std::vector<std::vector<double>> & periodic){
+    const std::size_t dim = d.size();
+    for (const auto & a: periodic){
+        double da = 0., aa = 0.;
+        for (std::size_t k = 0; k < dim; ++k){ da += d[k]*a[k]; aa += a[k]*a[k]; }
+        const double n = std::round(da / aa);
+        for (std::size_t k = 0; k < dim; ++k){ d[k] -= n * a[k]; }
+    }
+    double best = 0.;
+    for (std::size_t k = 0; k < dim; ++k){ best += d[k]*d[k]; }
+    const std::size_t m = periodic.size();
+    std::size_t combinations = 1;
+    for (std::size_t i = 0; i < m; ++i){ combinations *= 3; }
+    for (std::size_t c = 0; c < combinations; ++c){
+        std::vector<double> e(d);
+        std::size_t code = c;
+        for (std::size_t i = 0; i < m; ++i, code /= 3){
+            const double n = double(code % 3) - 1.;   // -1, 0, 1
+            for (std::size_t k = 0; k < dim; ++k){ e[k] -= n * periodic[i][k]; }
+        }
+        double r2 = 0.;
+        for (std::size_t k = 0; k < dim; ++k){ r2 += e[k]*e[k]; }
+        best = std::min(best, r2);
+    }
+    return std::sqrt(best);
+}
 
 //! Off-diagonal interaction (units of t) between sites a distance r apart (units of lengthUnit)
 inline double offDiagonal(const Parameters & p, double r){
@@ -120,23 +162,32 @@ inline NSL::Tensor<double> interactionMatrix(const NSL::Tensor<double> & positio
         throw std::invalid_argument("NSL::PPP::interactionMatrix: positions must be a (Nx, d) tensor");
     }
     const NSL::size_t Nx = pos.size(0);
+    const NSL::size_t dim = pos.size(1);
     auto P = pos.accessor<double,2>();
+    for (const auto & a: p.periodic){
+        double aa = 0.;
+        for (double ak: a){ aa += ak*ak; }
+        if (a.size() != std::size_t(dim) || aa == 0.){
+            throw std::invalid_argument(fmt::format(
+                "NSL::PPP::interactionMatrix: every `periodic` vector must be nonzero with {} components, like the positions", dim
+            ));
+        }
+    }
 
     NSL::Tensor<double> V(Nx, Nx);
+    std::vector<double> d(dim);
     for (NSL::size_t x = 0; x < Nx; ++x){
         V(x, x) = p.U;
         for (NSL::size_t y = x+1; y < Nx; ++y){
-            double r2 = 0.;
-            for (NSL::size_t k = 0; k < pos.size(1); ++k){
-                const double d = P[x][k] - P[y][k];
-                r2 += d*d;
-            }
-            if (r2 == 0.){
+            for (NSL::size_t k = 0; k < dim; ++k){ d[k] = P[x][k] - P[y][k]; }
+            const double r = minimumImageDistance(d, p.periodic);
+            if (r == 0.){
                 throw std::invalid_argument(fmt::format(
-                    "NSL::PPP::interactionMatrix: sites {} and {} have identical positions", x, y
+                    "NSL::PPP::interactionMatrix: sites {} and {} have identical positions{}", x, y,
+                    p.periodic.empty() ? "" : " (up to a periodic translation)"
                 ));
             }
-            const double v = offDiagonal(p, std::sqrt(r2));
+            const double v = offDiagonal(p, r);
             V(x, y) = v;
             V(y, x) = v;
         }
@@ -157,6 +208,14 @@ inline Parameters parametersFromYAML(const YAML::Node & yml){
     if (ppp["length unit"])    { p.lengthUnit    = ppp["length unit"].as<double>(); }
     if (ppp["dielectric"])     { p.dielectric    = ppp["dielectric"].as<double>(); }
     if (ppp["e2"])             { p.e2            = ppp["e2"].as<double>(); }
+    if (ppp["periodic"]) {
+        if (!ppp["periodic"].IsSequence()) {
+            throw std::invalid_argument("NSL::PPP: `PPP: periodic` must be a list of translation vectors, e.g. [[0, 0, 31.3]]");
+        }
+        for (const auto & a: ppp["periodic"]) {
+            p.periodic.push_back(a.as<std::vector<double>>());
+        }
+    }
     return p;
 }
 
@@ -214,6 +273,11 @@ inline void logSummary(const Parameters & p, const NSL::Tensor<double> & V){
     const double lmax = ev.max().item<double>();
     NSL::Logger::info("PPP interaction: form={}, U={} t, t={} eV, length unit={} A, dielectric={}",
         to_string(p.form), p.U, p.hoppingEnergy, p.lengthUnit, p.dielectric);
+    for (const auto & a: p.periodic){
+        std::string vec;
+        for (std::size_t k = 0; k < a.size(); ++k){ vec += (k ? ", " : "") + fmt::format("{}", a[k]); }
+        NSL::Logger::info("PPP interaction: periodic with translation vector [{}] (minimum-image distances)", vec);
+    }
     NSL::Logger::info("PPP interaction: eigenvalues of V in [{:.6}, {:.6}] t, condition number {:.4}",
         lmin, lmax, lmax/lmin);
 }

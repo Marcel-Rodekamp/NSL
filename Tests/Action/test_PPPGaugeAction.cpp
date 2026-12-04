@@ -159,6 +159,88 @@ PPP:
     }
 }
 
+TEST_CASE( "PPP: periodic systems use minimum-image distances", "[PPP,interaction,periodic]" ){
+    const NSL::PPP::Parameters open = benchmarkParameters(NSL::PPP::Form::Ohno);
+
+    SECTION("chain of 8 sites closed into a ring"){
+        NSL::Tensor<double> pos(8, 3);
+        pos = 0.;
+        for (NSL::size_t x = 0; x < 8; ++x){ pos(x, 0) = double(x); }
+        NSL::PPP::Parameters p = open;
+        p.periodic = {{8., 0., 0.}};
+        NSL::Tensor<double> V = NSL::PPP::interactionMatrix(pos, p);
+        // V(x, y) depends on min(|x - y|, 8 - |x - y|) only
+        for (NSL::size_t x = 0; x < 8; ++x){
+            for (NSL::size_t y = 0; y < 8; ++y){
+                const NSL::size_t n = (x > y) ? x - y : y - x;
+                const double r = double(std::min(n, 8 - n));
+                const double expected = (x == y) ? p.U : NSL::PPP::offDiagonal(p, r);
+                REQUIRE( double(V(x, y)) == Approx(expected).epsilon(1e-14) );
+            }
+        }
+
+        // the same from yml
+        YAML::Node yml = YAML::Load(R"(
+system:
+  nions: 8
+  U: 3.3333333333333335
+  positions: [[0,0,0], [1,0,0], [2,0,0], [3,0,0], [4,0,0], [5,0,0], [6,0,0], [7,0,0]]
+PPP:
+  form: ohno
+  hopping energy: 2.4
+  length unit: 1.4
+  dielectric: 2.0
+  periodic: [[8, 0, 0]]
+)");
+        REQUIRE( NSL::PPP::parametersFromYAML(yml).periodic.size() == 1 );
+        NSL::Tensor<double> Vyml = NSL::PPP::interactionMatrixFromYAML(yml);
+        REQUIRE( torch::allclose(torch::Tensor(Vyml), torch::Tensor(V), 1e-14, 1e-14) );
+    }
+
+    SECTION("triangular 3 x 3 torus: non-orthogonal translation vectors"){
+        // sites i a1 + j a2 with a1 = (1, 0), a2 = (1/2, sqrt(3)/2); torus spanned by 3 a1 and 3 a2
+        const double h = std::sqrt(3.) / 2.;
+        NSL::Tensor<double> pos(9, 2);
+        for (NSL::size_t i = 0; i < 3; ++i){
+            for (NSL::size_t j = 0; j < 3; ++j){
+                pos(3*i + j, 0) = double(i) + 0.5 * double(j);
+                pos(3*i + j, 1) = h * double(j);
+            }
+        }
+        NSL::PPP::Parameters p = open;
+        p.periodic = {{3., 0.}, {1.5, 3. * h}};
+        NSL::Tensor<double> V = NSL::PPP::interactionMatrix(pos, p);
+        // every site has 6 nearest neighbours (r = 1) and 2 at r = sqrt 3 on this torus
+        const double v1 = NSL::PPP::offDiagonal(p, 1.), v3 = NSL::PPP::offDiagonal(p, std::sqrt(3.));
+        for (NSL::size_t x = 0; x < 9; ++x){
+            int n1 = 0, n3 = 0;
+            for (NSL::size_t y = 0; y < 9; ++y){
+                if (x == y) { continue; }
+                if (std::abs(double(V(x, y)) - v1) < 1e-13) { ++n1; }
+                if (std::abs(double(V(x, y)) - v3) < 1e-13) { ++n3; }
+            }
+            INFO( fmt::format("site {}", x) );
+            REQUIRE( n1 == 6 );
+            REQUIRE( n3 == 2 );
+        }
+        // translation by a2 (j -> j + 1 mod 3) leaves V unchanged
+        for (NSL::size_t x = 0; x < 9; ++x){
+            for (NSL::size_t y = 0; y < 9; ++y){
+                const NSL::size_t tx = 3*(x/3) + (x%3 + 1)%3, ty = 3*(y/3) + (y%3 + 1)%3;
+                REQUIRE( double(V(tx, ty)) == Approx(double(V(x, y))).epsilon(1e-14) );
+            }
+        }
+    }
+
+    SECTION("invalid translation vectors are rejected"){
+        NSL::PPP::Parameters p = open;
+        p.periodic = {{8., 0., 0.}};   // 3 components, the positions have 2
+        REQUIRE_THROWS_AS( NSL::PPP::interactionMatrix(squarePositions(), p), std::invalid_argument );
+        p.periodic = {{1., 0.}};       // sites 0 and 1 of the unit square coincide up to a translation
+        REQUIRE_THROWS_AS( NSL::PPP::interactionMatrix(squarePositions(), p), std::invalid_argument );
+    }
+}
+
 // =============================================================================
 // Gauge action
 // =============================================================================
