@@ -165,7 +165,8 @@ class BridgeLink {
         st_->k = k;
         st_->lambda = total / R.size();
         (*shift_) = Type(0);
-        (*shift_)(termSlice(k), termSite(k)) = Type(theta_ * termSign(k));
+        // index_put_ instead of element access: the shift may live on the GPU
+        torch::Tensor(*shift_).index_put_({int64_t(termSlice(k)), int64_t(termSite(k))}, Type(theta_ * termSign(k)));
         return true;
     }
 
