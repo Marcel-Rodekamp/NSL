@@ -117,9 +117,11 @@ class HubbardExp : public FermionMatrix<Type,LatticeType> {
      *    about 2 (Nt + 2^ceil(log2 Nt)) + 19 Nt matrices of size Nx x Nx are alive at the peak.
      *  - "blocked": the slices are cut into blocks of k = effectiveBlockSize() slices.
      *    Inside a block the slice matrices B_t are multiplied without re-stabilizing; the block
-     *    products are UDT-decomposed and combined stably. The equal-time Green's function
+     *    products are UDT-decomposed and combined stably, with pre-pivoted QR (columns sorted by
+     *    norm, see HubbardExpDetail::udtPivoted). The equal-time Green's function
      *    G_t = (1 + B_t ... B_0 B_{Nt-1} ... B_{t+1})^{-1} is computed stably at the last slice
      *    of each block and carried to the other slices by wrapping, G_{t+1} = B_{t+1} G_t B_{t+1}^{-1}.
+     *    G is formed as (Db^{-1} U^H + Ds V)^{-1} Db^{-1} U^H with the scales D = Db Ds kept apart.
      *    About 8 Nt/k matrices are alive at the peak, and no (Nt, Nx, Nx) buffer is allocated.
      *    Rounding errors grow like the condition number of a k-slice product, at most
      *    exp(2 k |delta| rho) with rho the Gershgorin bound of the hopping matrix; the default k
@@ -361,10 +363,9 @@ class HubbardExp : public FermionMatrix<Type,LatticeType> {
     //! logDetM for forceScan = "blocked": log det(1 + B_{Nt-1} ... B_0) from the block products
     Type logDetMBlocked_();
 
-    //! UDT form of the block products C_j = B_{e_j} ... B_{jk}, j = 0 .. ceil(Nt/k)-1, with
-    //! B_t = exp(sgn delta K) exp(sgn mu) diag(exp(i sgn phi_{t-1})) and e_j the last slice of block j.
-    //! Returns (U, D, V) of shapes (nb, Nx, Nx), (nb, Nx), (nb, Nx, Nx); V is unit upper triangular.
-    std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> blockProductsUDT_(NSL::size_t k);
+    //! The block products C_j = B_{e_j} ... B_{jk}, j = 0 .. ceil(Nt/k)-1, as plain matrices (nb, Nx, Nx),
+    //! with B_t = exp(sgn delta K) exp(sgn mu) diag(exp(i sgn phi_{t-1})) and e_j the last slice of block j.
+    NSL::Tensor<Type> blockProducts_(NSL::size_t k);
 
     void expandInternal_(){
         phi_.expand(1);

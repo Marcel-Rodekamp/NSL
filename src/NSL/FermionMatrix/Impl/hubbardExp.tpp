@@ -533,32 +533,73 @@ NSL::Tensor<Type> NSL::FermionMatrix::HubbardExp<Type,LatticeType>::gradLogDetM(
 
 namespace HubbardExpDetail {
 
-//! The product X Y in UDT form, for X = XU diag(XD) XV and Y = YU diag(YD) YV,
-//! batched over the leading dimension: M = diag(XD) (XV YU) diag(YD) = Q diag(D) T and
-//! X Y = (XU Q) diag(D) (T YV).
+//! UDT decomposition with pre-pivoting, batched: M = Q diag(D) T.
+/*!
+ *  The columns of M are sorted by decreasing norm before the (unpivoted) QR, M P = Q R, and
+ *  T = diag(D)^{-1} R P^T with D = diag(R). T is then a column permutation of a unit upper
+ *  triangular matrix with small off-diagonal entries, which keeps the scales of D apart in long
+ *  products (Bai, Lee, Li, Xu, Linear Algebra Appl. 435, 659 (2011)). Without it the scales mix:
+ *  on a (7,5) nanotube (436 sites, beta kappa = 24) G = (1 + B ... B)^{-1} at phi = 0 came out
+ *  wrong by 1e-2; with it, by 1e-14.
+ */
 template<NSL::Concept::isNumber Type>
-std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> udtProduct(
-        const NSL::Tensor<Type> & XU, const NSL::Tensor<Type> & XD, const NSL::Tensor<Type> & XV,
-        const NSL::Tensor<Type> & YU, const NSL::Tensor<Type> & YD, const NSL::Tensor<Type> & YV){
-    const NSL::size_t Nx = XD.shape(XD.dim()-1);
-    NSL::Tensor<Type> M = NSL::LinAlg::mat_mul(XV, YU);
-    M *= XD.expand_view(Nx, XD.dim());     // diag(XD) from the left
-    M *= YD.expand_view(Nx, YD.dim()-1);   // diag(YD) from the right
-    auto [Q, D, T] = NSL::LinAlg::udt(M);
-    return std::make_tuple(NSL::LinAlg::mat_mul(XU, Q), std::move(D), NSL::LinAlg::mat_mul(T, YV));
+std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> udtPivoted(const NSL::Tensor<Type> & M){
+    const torch::Tensor m = M;
+    const torch::Tensor perm = torch::argsort(torch::abs(m).square().sum(-2), -1, /*descending=*/true);
+    const torch::Tensor idx = perm.unsqueeze(-2).expand_as(m);   // idx[..., i, j] = perm[..., j]
+    auto [Q, R] = torch::linalg_qr(torch::gather(m, -1, idx), "reduced");
+    torch::Tensor D = torch::diagonal(R, 0, -2, -1).clone();
+    torch::Tensor T = torch::empty_like(R).scatter_(-1, idx, R / D.unsqueeze(-1));   // T[..., perm[j]] = (R/D)[..., j]
+    return std::make_tuple(NSL::Tensor<Type>(Q), NSL::Tensor<Type>(D), NSL::Tensor<Type>(T));
 }
 
-//! G = (1 + U diag(D) V)^{-1}, batched, for unitary U and upper triangular V; the same
-//! steps as the tree force: 1 + U D V = U (U^H V^{-1} + D) V, U^H V^{-1} + D = Qn diag(Dn) Vn,
-//! G = (Vn V)^{-1} diag(Dn)^{-1} Qn^H U^H.
+//! The product C Y in UDT form for a plain matrix C and Y = U diag(D) V, batched over the leading
+//! dimension: (C U) diag(D) = Q diag(D') T, so C Y = Q diag(D') (T V). Multiplying from the left puts
+//! the large scales of D on the columns, where pre-pivoting keeps them apart.
+template<NSL::Concept::isNumber Type>
+std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> leftProduct(
+        const NSL::Tensor<Type> & C, const NSL::Tensor<Type> & U, const NSL::Tensor<Type> & D, const NSL::Tensor<Type> & V){
+    const torch::Tensor M = torch::matmul(torch::Tensor(C), torch::Tensor(U)) * torch::Tensor(D).unsqueeze(-2);
+    auto [Q, Dn, T] = udtPivoted(NSL::Tensor<Type>(M));
+    return std::make_tuple(std::move(Q), std::move(Dn), NSL::LinAlg::mat_mul(T, V));
+}
+
+//! Split D = Db Ds into its large part Db (|D| > 1, else 1) and its small part Ds (|D| <= 1, else 1)
+template<NSL::Concept::isNumber Type>
+std::pair<torch::Tensor, torch::Tensor> splitScales(const NSL::Tensor<Type> & D){
+    const torch::Tensor d = D;
+    const torch::Tensor big = torch::abs(d) > 1;
+    return {torch::where(big, d, torch::ones_like(d)), torch::where(big, torch::ones_like(d), d)};
+}
+
+//! G = (1 + U diag(D) V)^{-1}, batched, for unitary U, with the scales of D kept apart:
+//! 1 + U D V = U Db (Db^{-1} U^H + Ds V), so G = (Db^{-1} U^H + Ds V)^{-1} Db^{-1} U^H,
+//! where Db^{-1} U^H + Ds V has entries of order one (one LU solve).
 template<NSL::Concept::isNumber Type>
 NSL::Tensor<Type> greens(const NSL::Tensor<Type> & U, const NSL::Tensor<Type> & D, const NSL::Tensor<Type> & V){
-    NSL::Tensor<Type> X = NSL::LinAlg::solve_triangular(V, NSL::LinAlg::adjoint_view(U), false);
-    NSL::LinAlg::add_diagonal(X, D);
-    auto [Qn, Dn, Vn] = NSL::LinAlg::udt(X);
-    NSL::Tensor<Type> L = NSL::LinAlg::solve_triangular(
-        NSL::LinAlg::mat_mul(Vn, V), NSL::LinAlg::diag_embed(NSL::RealTypeOf<Type>(1.)/Dn));
-    return NSL::LinAlg::mat_mul(L, NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint_view(Qn), NSL::LinAlg::adjoint_view(U)));
+    auto [Db, Ds] = splitScales(D);
+    const torch::Tensor rhs = torch::Tensor(U).mH() / Db.unsqueeze(-1);   // Db^{-1} U^H
+    return NSL::Tensor<Type>(torch::linalg_solve(rhs + Ds.unsqueeze(-1) * torch::Tensor(V), rhs));
+}
+
+//! G = (1 + L R^H)^{-1}, batched, for L = UL diag(DL) VL and R = UR diag(DR) VR with UL, UR unitary.
+/*!
+ *  With R^H = VR^H conj(DR) UR^H and the splits DL = Lb Ls, conj(DR) = Rb Rs:
+ *  1 + L R^H = UL Lb [Lb^{-1} UL^H UR Rb^{-1} + Ls (VL VR^H) Rs] Rb UR^H, so
+ *  G = UR Rb^{-1} W^{-1} Lb^{-1} UL^H with W (entries of order one) the bracket.
+ *  R^H is the product to the right of L, built as a left-multiplication chain of adjoints so that
+ *  both factors keep their large scales on the columns.
+ */
+template<NSL::Concept::isNumber Type>
+NSL::Tensor<Type> greensTwoSided(const NSL::Tensor<Type> & UL, const NSL::Tensor<Type> & DL, const NSL::Tensor<Type> & VL,
+                                 const NSL::Tensor<Type> & UR, const NSL::Tensor<Type> & DR, const NSL::Tensor<Type> & VR){
+    auto [Lb, Ls] = splitScales(DL);
+    auto [Rb, Rs] = splitScales(NSL::Tensor<Type>(torch::Tensor(DR).conj().resolve_conj()));
+    const torch::Tensor ul = UL, ur = UR;
+    const torch::Tensor W = torch::matmul(ul.mH(), ur) / Lb.unsqueeze(-1) / Rb.unsqueeze(-2)
+                          + Ls.unsqueeze(-1) * torch::matmul(torch::Tensor(VL), torch::Tensor(VR).mH()) * Rs.unsqueeze(-2);
+    const torch::Tensor Y = torch::linalg_solve(W, ul.mH() / Lb.unsqueeze(-1));
+    return NSL::Tensor<Type>(torch::matmul(ur / Rb.unsqueeze(-2), Y));
 }
 
 } // namespace HubbardExpDetail
@@ -636,8 +677,7 @@ NSL::size_t NSL::FermionMatrix::HubbardExp<Type,LatticeType>::effectiveBlockSize
 }
 
 template<NSL::Concept::isNumber Type, NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType>
-std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>>
-NSL::FermionMatrix::HubbardExp<Type,LatticeType>::blockProductsUDT_(NSL::size_t k){
+NSL::Tensor<Type> NSL::FermionMatrix::HubbardExp<Type,LatticeType>::blockProducts_(NSL::size_t k){
     const NSL::size_t Nt = this->phi_.shape(0);
     const NSL::size_t Nx = this->phi_.shape(1);
     const NSL::size_t nb = (Nt + k - 1) / k;         // number of blocks
@@ -655,7 +695,7 @@ NSL::FermionMatrix::HubbardExp<Type,LatticeType>::blockProductsUDT_(NSL::size_t 
         Cact = NSL::LinAlg::mat_mul(Emu,
             phiS(NSL::Slice(m, m + (nact-1)*k + 1, k), NSL::Ellipsis()).expand_view(Nx, 2) * Cact);
     }
-    return NSL::LinAlg::udt(C);
+    return C;
 }
 
 template<NSL::Concept::isNumber Type, NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType>
@@ -666,8 +706,10 @@ NSL::Tensor<Type> NSL::FermionMatrix::HubbardExp<Type,LatticeType>::gradLogDetMB
     if (this->stabilityMethod.compare("QR")) {
         throw std::runtime_error("NSL::FermionMatrix::HubbardExp: forceScan \"blocked\" needs stabilityMethod \"QR\"");
     }
-    using HubbardExpDetail::udtProduct;
+    using HubbardExpDetail::udtPivoted;
+    using HubbardExpDetail::leftProduct;
     using HubbardExpDetail::greens;
+    using HubbardExpDetail::greensTwoSided;
     const NSL::size_t Nt = this->phi_.shape(0);
     const NSL::size_t Nx = this->phi_.shape(1);
     const NSL::Device device = this->phi_.device();
@@ -681,34 +723,44 @@ NSL::Tensor<Type> NSL::FermionMatrix::HubbardExp<Type,LatticeType>::gradLogDetMB
     // wrapping carries through block j.
     NSL::Tensor<Type> Gw(device, nb, Nx, Nx);
     {
-        auto [CU, CD, CV] = this->blockProductsUDT_(k);
+        const torch::Tensor C = this->blockProducts_(k);
 
-        // prefix P_j = C_j ... C_0 and suffix S_j = C_{nb-1} ... C_j (S_0 is not needed)
-        NSL::Tensor<Type> PU(CU, true), PD(CD, true), PV(CV, true);
-        NSL::Tensor<Type> SU(CU, true), SD(CD, true), SV(CV, true);
+        // prefix P_j = C_j ... C_0 and adjoint suffix Sig_j = C_j^H ... C_{nb-1}^H (the product
+        // C_{nb-1} ... C_j is Sig_j^H), both left-multiplication UDT chains; Sig_0 is not needed.
+        std::vector<torch::Tensor> PU(nb), PD(nb), PV(nb), SU(nb), SD(nb), SV(nb);
+        {
+            // P_0 = C_0 and Sig_{nb-1} = C_{nb-1}^H, as one batch of two
+            auto [U, D, V] = udtPivoted(NSL::Tensor<Type>(torch::stack({C[0], C[nb-1].mH()})));
+            const torch::Tensor u = U, d = D, v = V;
+            PU[0] = u[0]; PD[0] = d[0]; PV[0] = v[0];
+            SU[nb-1] = u[1]; SD[nb-1] = d[1]; SV[nb-1] = v[1];
+        }
+        for (NSL::size_t i = 1; i < nb; ++i) {
+            // P_i = C_i P_{i-1} and Sig_s = C_s^H Sig_{s+1} with s = nb-1-i, as one batch of two
+            const NSL::size_t s = nb - 1 - i;
+            auto [U, D, V] = leftProduct(NSL::Tensor<Type>(torch::stack({C[i], C[s].mH()})),
+                NSL::Tensor<Type>(torch::stack({PU[i-1], SU[s+1]})),
+                NSL::Tensor<Type>(torch::stack({PD[i-1], SD[s+1]})),
+                NSL::Tensor<Type>(torch::stack({PV[i-1], SV[s+1]})));
+            const torch::Tensor u = U, d = D, v = V;
+            PU[i] = u[0]; PD[i] = d[0]; PV[i] = v[0];
+            SU[s] = u[1]; SD[s] = d[1]; SV[s] = v[1];
+        }
+        torch::Tensor gw = Gw;
         if (nb > 1) {
-            // step i: P_i = C_i P_{i-1} and S_s = S_{s+1} C_s with s = nb-1-i, as one batch of two
-            NSL::Tensor<Type> XU(device, 2, Nx, Nx), XD(device, 2, Nx), XV(device, 2, Nx, Nx);
-            NSL::Tensor<Type> YU(device, 2, Nx, Nx), YD(device, 2, Nx), YV(device, 2, Nx, Nx);
-            for (NSL::size_t i = 1; i < nb; ++i) {
-                const NSL::size_t s = nb - 1 - i;
-                XU(0, all) = CU(i, all);      XD(0, all) = CD(i, all);      XV(0, all) = CV(i, all);
-                YU(0, all) = PU(i-1, all);    YD(0, all) = PD(i-1, all);    YV(0, all) = PV(i-1, all);
-                XU(1, all) = SU(s+1, all);    XD(1, all) = SD(s+1, all);    XV(1, all) = SV(s+1, all);
-                YU(1, all) = CU(s, all);      YD(1, all) = CD(s, all);      YV(1, all) = CV(s, all);
-                auto [U, D, V] = udtProduct(XU, XD, XV, YU, YD, YV);
-                PU(i, all) = U(0, all);  PD(i, all) = D(0, all);  PV(i, all) = V(0, all);
-                SU(s, all) = U(1, all);  SD(s, all) = D(1, all);  SV(s, all) = V(1, all);
-            }
-            // last slice of block j < nb-1: G = (1 + P_j S_{j+1})^{-1}
-            const NSL::Slice first(0, nb-1), next(1, nb);
-            auto [FU, FD, FV] = udtProduct(PU(first, all), PD(first, all), PV(first, all),
-                                           SU(next, all),  SD(next, all),  SV(next, all));
-            Gw(next, all) = greens(FU, FD, FV);
+            // last slice of block j < nb-1: G = (1 + P_j Sig_{j+1}^H)^{-1}
+            auto stackRange = [](const std::vector<torch::Tensor> & X, NSL::size_t a, NSL::size_t b){
+                return NSL::Tensor<Type>(torch::stack(std::vector<torch::Tensor>(X.begin() + a, X.begin() + b)));
+            };
+            const torch::Tensor anchors = greensTwoSided(
+                stackRange(PU, 0, nb-1), stackRange(PD, 0, nb-1), stackRange(PV, 0, nb-1),
+                stackRange(SU, 1, nb),   stackRange(SD, 1, nb),   stackRange(SV, 1, nb));
+            gw.slice(0, 1, nb).copy_(anchors);
         }
         // slice Nt-1: G = (1 + P_{nb-1})^{-1}
-        const NSL::Slice last(nb-1, nb);
-        Gw(NSL::Slice(0, 1), all) = greens(PU(last, all), PD(last, all), PV(last, all));
+        const torch::Tensor g0 = greens(NSL::Tensor<Type>(PU[nb-1].unsqueeze(0)), NSL::Tensor<Type>(PD[nb-1].unsqueeze(0)),
+                                        NSL::Tensor<Type>(PV[nb-1].unsqueeze(0)));
+        gw.slice(0, 0, 1).copy_(g0);
     }
 
     // the last slices of the blocks: k-1, 2k-1, ..., (nb-1)k-1 and Nt-1
@@ -742,27 +794,31 @@ Type NSL::FermionMatrix::HubbardExp<Type,LatticeType>::logDetMBlocked_(){
     if (this->stabilityMethod.compare("QR")) {
         throw std::runtime_error("NSL::FermionMatrix::HubbardExp: forceScan \"blocked\" needs stabilityMethod \"QR\"");
     }
-    using HubbardExpDetail::udtProduct;
     const auto all = NSL::Ellipsis();
-    auto [CU, CD, CV] = this->blockProductsUDT_(this->effectiveBlockSize());
-    const NSL::size_t nb = CU.shape(0);
+    const torch::Tensor C = this->blockProducts_(this->effectiveBlockSize());
+    const NSL::size_t nb = C.size(0);
 
-    // T = C_{nb-1} ... C_0 = B_{Nt-1} ... B_0
-    const NSL::Slice first(0, 1);
-    NSL::Tensor<Type> TU(CU(first, all), true), TD(CD(first, all), true), TV(CV(first, all), true);
+    // T = C_{nb-1} ... C_0 = B_{Nt-1} ... B_0, a left-multiplication UDT chain
+    auto [TU, TD, TV] = HubbardExpDetail::udtPivoted(NSL::Tensor<Type>(C.slice(0, 0, 1)));
     for (NSL::size_t j = 1; j < nb; ++j) {
-        const NSL::Slice block(j, j+1);
-        auto [U, D, V] = udtProduct(CU(block, all), CD(block, all), CV(block, all), TU, TD, TV);
+        auto [U, D, V] = HubbardExpDetail::leftProduct(NSL::Tensor<Type>(C.slice(0, j, j+1)), TU, TD, TV);
         TU = U; TD = D; TV = V;
     }
 
-    // log det(1 + U D V) = log det U + log det(U^H V^{-1} + D) + log det V with U^H V^{-1} + D = Q R
-    // (V is unit upper triangular, so its log det is the sum of the logs of its diagonal, i.e. ~0)
-    NSL::Tensor<Type> X = NSL::LinAlg::solve_triangular(TV, NSL::LinAlg::adjoint_view(TU), false);
-    NSL::LinAlg::add_diagonal(X, TD);
-    auto [Q, R] = NSL::LinAlg::qr(X(0, all));
-    Type answer = NSL::LinAlg::logdet(TU(0, all)) + (NSL::LinAlg::log(NSL::LinAlg::diag(TV(0, all)))).sum()
-                + NSL::LinAlg::logdet(Q) + (NSL::LinAlg::log(NSL::LinAlg::diag(R))).sum();
+    // 1 + U D V = U Db (Db^{-1} U^H + Ds V) (see HubbardExpDetail::greens), so
+    // log det(1 + U D V) = log det U + sum log Db + log det(Db^{-1} U^H + Ds V);
+    // U is unitary and Db^{-1} U^H + Ds V has entries of order one, so the
+    // LU-based log determinants are accurate.
+    auto [Db, Ds] = HubbardExpDetail::splitScales(TD);
+    const torch::Tensor U = TU(0, all), V = TV(0, all);
+    const torch::Tensor db = Db[0], ds = Ds[0];
+    const torch::Tensor A = U.mH() / db.unsqueeze(-1) + ds.unsqueeze(-1) * V;
+    auto logdet = [](const torch::Tensor & X){
+        auto [sign, logabs] = torch::linalg_slogdet(X);
+        return torch::log(sign) + logabs;   // sign has modulus 1: log(sign) = i arg(sign)
+    };
+    const torch::Tensor total = logdet(U) + torch::log(db).sum() + logdet(A);
+    const Type answer = total.to(torch::kCPU).template item<Type>();
     return Type(answer.real(), std::remainder(answer.imag(), 6.28318530717959));  // imaginary part back to (-pi, pi)
 }
 
