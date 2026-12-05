@@ -266,7 +266,8 @@ static int runPPP(int argc, char* argv[]){
         if (!lattice.bipartite()) {
             throw std::runtime_error("`HMC: bridge` needs a bipartite lattice");
         }
-        bridge.emplace(S_fermion, params["Nt"].to<NSL::size_t>(), params["Nx"].to<NSL::size_t>(), theta, slice);
+        bridge.emplace(S_fermion, params["Nt"].to<NSL::size_t>(), params["Nx"].to<NSL::size_t>(), theta, slice,
+                       NSL::Device(params["device"]));   // the shift lives with the field (GPU runs)
         // mu != 0, an imaginary mu or an offset: the bridge ratios from the complex density (bridgeLink.tpp); the
         // analysis reweights by 1/Lambda and by the phase of the unshifted field
         const NSL::complex<double> mu = params["mu"].to<NSL::complex<double>>();
