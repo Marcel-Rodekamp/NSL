@@ -105,7 +105,8 @@ template <typename Type>
 void NSL::Lattice::SpatialLattice<Type>::compute_bipartite(){
     // We do a depth-first search for a contradiction on the adjacency graph.
 
-    NSL::Tensor<int> adjacency = this->adjacency_matrix();
+    // on the host: the search reads single elements, which segfaults for a lattice moved to the GPU
+    NSL::Tensor<int> adjacency(torch::Tensor(this->adjacency_matrix()).to(torch::kCPU));
     std::queue<int> unvisited;
     for(int i=0; i < adjacency.shape(0); ++i) unvisited.push(i);
 
