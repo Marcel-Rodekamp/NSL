@@ -120,8 +120,8 @@ void writeCSV(const Options & opt, const Result & r){
         r.forceSumRe, r.forceAbsSum, double(r.logdet.real()), double(r.logdet.imag()), opt.seed, status.substr(0, 200));
 }
 
-Result run(const Options & opt){
-    Result r;
+//! fills r as it goes, so that a failed run (e.g. out of memory) still reports Nx, Nt and beta
+void run(const Options & opt, Result & r){
     YAML::Node yml = YAML::LoadFile(opt.file);
     NSL::Parameter params;
     params["beta"] = opt.beta > 0 ? opt.beta : yml["system"]["beta"].as<double>();
@@ -209,7 +209,6 @@ Result run(const Options & opt){
         r.forceMean, r.forceMin, r.logdetMean, r.peakGB);
     NSL::Logger::info("bench_PPP: checksums: sum Re force = {:.15g}, sum |force| = {:.15g}, logdet = {}",
         r.forceSumRe, r.forceAbsSum, NSL::to_string(r.logdet));
-    return r;
 }
 
 } // namespace
@@ -239,7 +238,7 @@ int main(int argc, char* argv[]){
     Result r;
     int code = 0;
     try {
-        r = run(opt);
+        run(opt, r);
     } catch (const std::exception & e) {
         r.status = std::string("error: ") + e.what();
         NSL::Logger::error("bench_PPP: {}", e.what());
