@@ -44,11 +44,12 @@
  *  without the option. The setting is recorded in <name>/Meta/modeFlips/{proposals, modes} and may change between
  *  runs of a chain (the target does not); the acceptance is logged at the end of a run.
  *
- *  Force algorithm (optional, top level of the yml): `force scan: tree` (the default) or `blocked`, with
+ *  Force algorithm (optional, top level of the yml): `force scan: blocked` (the default) or `tree`, with
  *  `force block size: k` for blocked (no entry or 0: HubbardExp::defaultBlockSize, which keeps the condition
- *  number of a k-slice product below e^6). Both give the same chain up to rounding. Blocked keeps about
- *  8 Nt/k matrices of size Nx x Nx alive instead of about 20 Nt, for large lattices and GPUs; see
- *  HubbardExp::forceScan. It needs `stability: QR` (the default).
+ *  number of a k-slice product below e^6). Both give the same chain up to rounding at generic fields; the tree
+ *  is inaccurate near symmetric fields (phi = 0). Blocked keeps about 8 Nt/k matrices of size Nx x Nx alive
+ *  instead of about 20 Nt, and is faster on CPUs and GPUs; see HubbardExp::forceScan. Blocked needs
+ *  `stability: QR` (the default); with SVD or DIRECTINVERSE the tree runs.
  *
  *  Measurements: Executables/Hubbard/propagator with `measurements: basis: charge`
  *  (position-space and/or momentum-projected propagators).
@@ -233,17 +234,17 @@ static int runPPP(int argc, char* argv[]){
       S_fermion.hfm_.stabilityMethod = stabilityMethod;// "QR", "DIRECTINVERSE", "SVD"
     }
 
-    // force algorithm, see HubbardExp::forceScan: "tree" (default) or "blocked" (with `force block size`)
+    // force algorithm, see HubbardExp::forceScan: "blocked" (default, with `force block size`) or "tree"
     if (yml["force scan"]) {
         S_fermion.hfm_.forceScan = yml["force scan"].as<std::string>();
     }
     if (yml["force block size"]) {
         S_fermion.hfm_.blockSize = yml["force block size"].as<NSL::size_t>();
     }
-    if (S_fermion.hfm_.forceScan == "blocked") {
+    if (S_fermion.hfm_.forceScan == "blocked" && S_fermion.hfm_.stabilityMethod == "QR") {
         NSL::Logger::info("force scan: blocked, {} time slices per block", S_fermion.hfm_.effectiveBlockSize());
     } else {
-        NSL::Logger::info("force scan: {}", S_fermion.hfm_.forceScan);
+        NSL::Logger::info("force scan: tree (stability {})", S_fermion.hfm_.stabilityMethod);
     }
 
     // Bridge link (optional, `HMC: bridge:`): heat bath of a field shift before every trajectory, so that the

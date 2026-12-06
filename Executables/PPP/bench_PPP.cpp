@@ -41,7 +41,7 @@ struct Options {
     std::string file;
     bool gpu = false;
     NSL::size_t Nt = 0;
-    std::string scan = "tree";
+    std::string scan = "blocked";
     NSL::size_t block = 0;
     int reps = 3;
     bool logdet = false;

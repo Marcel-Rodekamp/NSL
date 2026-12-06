@@ -139,10 +139,7 @@ Type NSL::FermionMatrix::HubbardExp<Type,LatticeType>::logDetM(){
     // this algorithm for now we don't implement it here
     assertm( this->phi_.dim() == 2, "NSL::FermionMatrix::HubbardExp::logDetM; phi must be a 2D tensor" );
 
-    if (!this->forceScan.compare("blocked")) { return this->logDetMBlocked_(); }
-    if (this->forceScan.compare("tree")) {
-        throw std::runtime_error("NSL::FermionMatrix::HubbardExp: forceScan must be \"tree\" or \"blocked\", got \"" + this->forceScan + "\"");
-    }
+    if (this->useBlockedScan_()) { return this->logDetMBlocked_(); }
 
     NSL::Device device = this->phi_.device();
 
@@ -331,10 +328,7 @@ NSL::Tensor<Type> NSL::FermionMatrix::HubbardExp<Type,LatticeType>::gradLogDetM(
 
     assertm( this->phi_.dim() == 2, "NSL::FermionMatrix::HubbardExp::logDetM; phi must be a 2D tensor" );
 
-    if (!this->forceScan.compare("blocked")) { return this->gradLogDetMBlocked_(); }
-    if (this->forceScan.compare("tree")) {
-        throw std::runtime_error("NSL::FermionMatrix::HubbardExp: forceScan must be \"tree\" or \"blocked\", got \"" + this->forceScan + "\"");
-    }
+    if (this->useBlockedScan_()) { return this->gradLogDetMBlocked_(); }
     this->ensureTreeBuffers_();
 
     NSL::complex<NSL::RealTypeOf<Type>> II = NSL::complex<NSL::RealTypeOf<Type>> {0,1.0};
@@ -696,6 +690,15 @@ NSL::Tensor<Type> NSL::FermionMatrix::HubbardExp<Type,LatticeType>::blockProduct
             phiS(NSL::Slice(m, m + (nact-1)*k + 1, k), NSL::Ellipsis()).expand_view(Nx, 2) * Cact);
     }
     return C;
+}
+
+template<NSL::Concept::isNumber Type, NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType>
+bool NSL::FermionMatrix::HubbardExp<Type,LatticeType>::useBlockedScan_() const {
+    if (this->forceScan.compare("blocked") && this->forceScan.compare("tree")) {
+        throw std::runtime_error("NSL::FermionMatrix::HubbardExp: forceScan must be \"tree\" or \"blocked\", got \"" + this->forceScan + "\"");
+    }
+    // "blocked" is implemented for stabilityMethod "QR" only; "SVD" and "DIRECTINVERSE" run the tree scan
+    return !this->forceScan.compare("blocked") && !this->stabilityMethod.compare("QR");
 }
 
 template<NSL::Concept::isNumber Type, NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType>

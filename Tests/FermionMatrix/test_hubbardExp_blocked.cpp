@@ -1,7 +1,7 @@
 #include "../test.hpp"
 
 //! \file test_hubbardExp_blocked.cpp
-//! HubbardExp with forceScan = "blocked" against the default "tree": gradLogDetM and logDetM agree to
+//! HubbardExp with forceScan = "blocked" (the default) against "tree": gradLogDetM and logDetM agree to
 //! rounding for every block size (including blocks that do not divide Nt), both species, mu != 0 and a
 //! complex field; blocked is exact (to rounding) for a free field at large beta, where the products span
 //! exp(+-72); "blocked" does not allocate the (Nt, Nx, Nx) tree buffers, and copies share them.
@@ -55,6 +55,7 @@ TEST_CASE("HubbardExp: blocked force and logdet agree with the tree", "[fermionM
 
     for (auto species : {NSL::Hubbard::Species::Particle, NSL::Hubbard::Species::Hole}) {
         NSL::FermionMatrix::HubbardExp<Type, LatticeType> tree(lattice, Nt, beta, mu);
+        tree.forceScan = "tree";
         tree.populate(phi, species);
         const NSL::Tensor<Type> gradTree(tree.gradLogDetM(), true);
         const Type logDetTree = tree.logDetM();
@@ -136,8 +137,23 @@ TEST_CASE("HubbardExp: default block size and shared tree buffers", "[fermionMat
     Probe b(lattice, 10, 0.1);
     REQUIRE(b.defaultBlockSize() == 10);
 
+    // blocked is the default for stabilityMethod QR; SVD and DIRECTINVERSE run the tree
+    REQUIRE(a.forceScan == "blocked");
+    for (std::string method : {"SVD", "DIRECTINVERSE"}) {
+        Probe s(lattice, 8, 2.0);
+        s.stabilityMethod = method;
+        s.populate(randomField(8, 6, 2.0, 0.0));
+        s.gradLogDetM();
+        REQUIRE(s.treeBuffersAllocated());
+    }
+    Probe u(lattice, 8, 2.0);
+    u.forceScan = "Tree";
+    u.populate(randomField(8, 6, 2.0, 0.0));
+    REQUIRE_THROWS(u.gradLogDetM());
+
     // a copy made before the first tree force uses the buffers the original allocates
     Probe c(lattice, 8, 2.0);
+    c.forceScan = "tree";
     Probe d(c);
     REQUIRE(!d.treeBuffersAllocated());
     c.populate(randomField(8, 6, 2.0, 0.0));
@@ -157,6 +173,7 @@ TEST_CASE("HubbardExp: blocked force on the GPU agrees with the tree on the CPU"
 
     LatticeType latticeCPU(Nx);
     NSL::FermionMatrix::HubbardExp<Type, LatticeType> tree(latticeCPU, Nt, beta, mu);
+    tree.forceScan = "tree";
     tree.populate(phi, NSL::Hubbard::Species::Particle);
     const NSL::Tensor<Type> gradTree(tree.gradLogDetM(), true);
     const Type logDetTree = tree.logDetM();

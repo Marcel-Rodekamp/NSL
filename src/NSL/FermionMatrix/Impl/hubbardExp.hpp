@@ -113,9 +113,7 @@ class HubbardExp : public FermionMatrix<Type,LatticeType> {
 
     //! How gradLogDetM and logDetM (stabilityMethod "QR") run through the Nt time slices.
     /*!
-     *  - "tree" (default): binary-tree prefix scan over all Nt slices. Few sequential steps, but
-     *    about 2 (Nt + 2^ceil(log2 Nt)) + 19 Nt matrices of size Nx x Nx are alive at the peak.
-     *  - "blocked": the slices are cut into blocks of k = effectiveBlockSize() slices.
+     *  - "blocked" (default): the slices are cut into blocks of k = effectiveBlockSize() slices.
      *    Inside a block the slice matrices B_t are multiplied without re-stabilizing; the block
      *    products are UDT-decomposed and combined stably, with pre-pivoted QR (columns sorted by
      *    norm, see HubbardExpDetail::udtPivoted). The equal-time Green's function
@@ -126,8 +124,14 @@ class HubbardExp : public FermionMatrix<Type,LatticeType> {
      *    Rounding errors grow like the condition number of a k-slice product, at most
      *    exp(2 k |delta| rho) with rho the Gershgorin bound of the hopping matrix; the default k
      *    keeps this below e^6.
+     *  - "tree": binary-tree prefix scan over all Nt slices. Few sequential steps, but about
+     *    2 (Nt + 2^ceil(log2 Nt)) + 19 Nt matrices of size Nx x Nx are alive at the peak. Its
+     *    unpivoted UDT loses accuracy at symmetric fields (phi = 0: relative force error 1e-1 for
+     *    perylene at beta kappa = 24); random fields are fine.
+     *  "blocked" needs stabilityMethod "QR"; with "SVD" or "DIRECTINVERSE" the tree scan runs whatever
+     *  forceScan says.
      */
-    std::string forceScan = "tree";
+    std::string forceScan = "blocked";
 
     //! Slices per block for forceScan = "blocked"; 0 (default) selects defaultBlockSize().
     NSL::size_t blockSize = 0;
@@ -358,6 +362,10 @@ class HubbardExp : public FermionMatrix<Type,LatticeType> {
     void ensureTreeBuffers_();
 
     //! gradLogDetM for forceScan = "blocked" (see forceScan)
+    //! true if gradLogDetM and logDetM take the blocked path (forceScan "blocked" and stabilityMethod "QR");
+    //! throws for an unknown forceScan
+    bool useBlockedScan_() const;
+
     NSL::Tensor<Type> gradLogDetMBlocked_();
 
     //! logDetM for forceScan = "blocked": log det(1 + B_{Nt-1} ... B_0) from the block products
