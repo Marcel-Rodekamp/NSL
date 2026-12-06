@@ -152,3 +152,60 @@ TEST_CASE("FermionPropagator: an incomplete component is measured again", "[Meas
     CHECK(maxAbsDiff(stored, untouched) == 0.);
     std::filesystem::remove(file);
 }
+
+namespace {
+//! a batch of b graded n x n matrices diag(r) A diag(c), r and c log-uniform in [e^-g, e^g]
+torch::Tensor gradedBatch(int64_t b, int64_t n, double g, torch::Device device){
+    torch::manual_seed(7);
+    const auto opt = torch::TensorOptions().dtype(torch::kFloat64);
+    const torch::Tensor A = torch::randn({b, n, n}, opt.dtype(torch::kComplexDouble));
+    const torch::Tensor r = torch::exp((2 * torch::rand({b, n, 1}, opt) - 1) * g);
+    const torch::Tensor c = torch::exp((2 * torch::rand({b, 1, n}, opt) - 1) * g);
+    return (r * A * c).to(device);
+}
+
+//! max over columns of ||U D V e_j - M e_j|| / ||M e_j|| (columns with ||M e_j|| > 0)
+double columnError(const torch::Tensor & M, const NSL::Tensor<Type> & U, const NSL::Tensor<Type> & D, const NSL::Tensor<Type> & V){
+    const torch::Tensor R = torch::Tensor(D).unsqueeze(-1) * torch::Tensor(V);
+    const torch::Tensor num = torch::linalg_vector_norm(torch::matmul(torch::Tensor(U), R) - M, 2, {-2}, false, c10::nullopt);
+    const torch::Tensor den = torch::linalg_vector_norm(M, 2, {-2}, false, c10::nullopt);
+    return (num / den).masked_select(den > 0).max().cpu().template item<double>();
+}
+} // namespace
+
+TEST_CASE("PropagatorTools: the equilibrated UDT equals the LAPACK UDT", "[Measurements,propagator]") {
+    // graded batches like the measurement's products (|x| up to e^+-2g); the column scaling is exact, so the
+    // factors agree with NSL::LinAlg::udt to rounding
+    for (double g : {1.0, 30.0, 150.0}) {
+        const torch::Tensor M = gradedBatch(3, 24, g, torch::kCPU);
+        const NSL::Tensor<Type> Mt(M);
+        auto [U, D, V] = NSL::Measure::Hubbard::PropagatorTools::udtEquilibrated(Mt);
+        auto [U0, D0, V0] = NSL::LinAlg::udt(Mt);
+        INFO(fmt::format("grading e^+-{}", g));
+        const torch::Tensor d = torch::Tensor(D), d0 = torch::Tensor(D0);
+        CHECK(((d - d0).abs() / d0.abs()).max().item<double>() < 1e-10);
+        CHECK(columnError(M, U, D, V) < 1e-12);
+        CHECK(columnError(M, U0, D0, V0) < 1e-12);
+    }
+}
+
+TEST_CASE("PropagatorTools: the device QR on the GPU", "[Measurements,propagator,GPU]") {
+    if (!torch::cuda::is_available()) {
+        WARN("no CUDA device: GPU test skipped");
+        return;
+    }
+    // |x| up to e^+-400 ~ 1e+-174 for g = 200: beyond torch's CUDA QR without the column scaling
+    for (double g : {1.0, 30.0, 200.0}) {
+        const torch::Tensor M = gradedBatch(5, 64, g, torch::kCUDA);
+        const NSL::Tensor<Type> Mt(M);
+        NSL::Measure::Hubbard::PropagatorTools::deviceQR = true;
+        auto [U, D, V] = NSL::Measure::Hubbard::PropagatorTools::udt(Mt);
+        NSL::Measure::Hubbard::PropagatorTools::deviceQR = false;
+        auto [U0, D0, V0] = NSL::Measure::Hubbard::PropagatorTools::udt(Mt);
+        INFO(fmt::format("grading e^+-{}", g));
+        CHECK(torch::Tensor(U).is_cuda());
+        CHECK(columnError(M, U, D, V) < 1e-12);
+        const torch::Tensor d = torch::Tensor(D), d0 = torch::Tensor(D0);
+        CHECK(((d - d0).abs() / d0.abs()).max().cpu().item<double>() < 1e-10);
+    }
+}

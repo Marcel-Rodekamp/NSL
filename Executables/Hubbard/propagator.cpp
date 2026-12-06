@@ -17,6 +17,9 @@
  *      every: 4                   optional, default 1: measure only the configurations whose ID is a
  *                                 multiple of this number (a fixed grid, so --config and reruns do
  *                                 not shift it; components already in the file are kept)
+ *      QR: host                   optional, GPU runs only: where the UDT factorisations happen, host
+ *                                 (LAPACK, default) or device (CUDA, columns pre-scaled; a non-finite
+ *                                 result is recomputed on the host). See PropagatorTools::udt.
  *      wallSources: [...]         momentum: blocks x bands x Nx entries [re, im]
  *      momenta: [...]             optional labels of the wall sources, stored with the data
  *      fermiWindow: {below: 1, above: 0}
@@ -281,6 +284,15 @@ int propagator(NSL::Parameter & params){
     }
 
     params["Number Time Sources"] = meas["Number Time Sources"] ? meas["Number Time Sources"].as<NSL::size_t>() : NSL::size_t(1);
+
+    // where the UDT factorisations of a GPU run happen (PropagatorTools::udt)
+    if (present(meas["QR"])) {
+        const std::string qr = meas["QR"].as<std::string>();
+        if (qr != "host" && qr != "device") {
+            throw std::runtime_error(fmt::format("measurements: QR: must be host or device, not '{}'", qr));
+        }
+        NSL::Measure::Hubbard::PropagatorTools::deviceQR = (qr == "device");
+    }
 
     // measure only the configuration IDs that are multiples of `every`
     if (present(meas["every"])) {

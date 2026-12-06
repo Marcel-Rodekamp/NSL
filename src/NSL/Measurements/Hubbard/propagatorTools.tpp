@@ -40,11 +40,49 @@ namespace NSL::Measure::Hubbard::PropagatorTools {
  *  (32 perylene configurations at beta = 90). The host round trip is free for small systems
  *  but slows a GPU run down for Nx >~ 100 (Nx = 112: 1.6x, Nx = 200: 2.1x).
  *  (Measurements by P. Sinilkov.)
+ *  With deviceQR = true the factorisation stays on the GPU, with the columns scaled to max |x| ~ 1
+ *  first (udtEquilibrated); a non-finite result is recomputed on the host.
  */
+template<NSL::Concept::isNumber Type>
+std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> udt(const NSL::Tensor<Type> & t);
+
+//! UDT decomposition t = U.D.V (as NSL::LinAlg::udt) of a matrix or a batch, on the device of t, with the columns
+//! scaled by powers of two first: t S^-1 = Q R' with max_i |(t S^-1)_ij| in [1/sqrt 2, sqrt 2), then R = R' S. The
+//! scaling is exact, so this is the unscaled QR up to rounding, but the QR never sees |x| > 2, which keeps torch's
+//! CUDA QR away from its overflow at |x| >~ 1e154 (see udt). An all-zero column stays zero.
+template<NSL::Concept::isNumber Type>
+std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> udtEquilibrated(const NSL::Tensor<Type> & t){
+    typedef NSL::RealTypeOf<Type> Real;
+    const torch::Tensor M = static_cast<torch::Tensor>(t);
+    const torch::Tensor s = torch::exp2(torch::round(torch::log2(
+        torch::abs(M).amax(-2, true).clamp_min(std::numeric_limits<Real>::min()))));
+    auto [Q, R] = torch::linalg_qr(M / s, "reduced");
+    R.mul_(s);
+    torch::Tensor D = torch::diagonal(R, 0, -2, -1).clone();
+    R.div_(D.unsqueeze(-1));
+    return std::make_tuple(NSL::Tensor<Type>(Q), NSL::Tensor<Type>(D), NSL::Tensor<Type>(R));
+}
+
+//! Where udt factorises matrices that live on the GPU: false (default) on the host (LAPACK), true on the device
+//! (udtEquilibrated, host fallback for a non-finite result). The propagator program sets it from `measurements: QR:`.
+inline bool deviceQR = false;
+
 template<NSL::Concept::isNumber Type>
 std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> udt(const NSL::Tensor<Type> & t){
     const torch::Tensor M = static_cast<torch::Tensor>(t);
     if (!M.is_cuda()) { return NSL::LinAlg::udt(t); }
+    if (deviceQR) {
+        auto out = udtEquilibrated(t);
+        const torch::Tensor finite = torch::isfinite(static_cast<torch::Tensor>(std::get<0>(out))).all()
+            .logical_and(torch::isfinite(static_cast<torch::Tensor>(std::get<2>(out))).all());
+        if (finite.template item<bool>()) { return out; }
+        static bool warned = false;
+        if (!warned) {
+            NSL::Logger::warn("PropagatorTools::udt: the device QR gave non-finite values; such factorisations are "
+                "recomputed on the host");
+            warned = true;
+        }
+    }
     auto [Q, D, V] = NSL::LinAlg::udt(NSL::Tensor<Type>(M.cpu()));
     return std::make_tuple( NSL::Tensor<Type>(static_cast<torch::Tensor>(Q).to(M.device())),
                             NSL::Tensor<Type>(static_cast<torch::Tensor>(D).to(M.device())),
