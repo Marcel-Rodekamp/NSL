@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Reduction with the general Wick engine: correlator matrices of multi-fermion operators of a measured ensemble.
 
-    python ppp_reduce_wick.py chain.yml --ops opset.h5 [--h5 chain.h5] [--stage1 reduced.h5] [-o wick.h5]
-                              [--bin 1] [--max-configs N] [--overwrite]
+    python ppp_reduce_wick.py chain.yml --ops opset.h5 [--h5 chain.h5] [--stage1 reduced.h5 | --weights w.npz]
+                              [-o wick.h5] [--bin 1] [--max-configs N] [--overwrite]
 
 Input
   chain.yml, and its h5 file (fileIO: h5file) with window-projected propagators of every configuration, written by
@@ -14,6 +14,9 @@ Input
   --stage1: the stage-1 file of the same chain (ppp_reduce.py or measure_PPP); required for bridge-link or complex-
   action runs. Its per-configuration weights (ppp_analysis.config_weights: 1/Lambda, e^{-i Im S}) multiply every
   value before binning, exactly as in stages 1 and 2.
+  --weights: instead of --stage1, an npz file with the arrays `ids` and `weight` (real or complex) per configuration,
+  e.g. 1/Lambda recomputed from the stored fields when the measurement has no stage-1 file (window-only measurements
+  of large lattices). Every reduced configuration must be listed.
 
 Per configuration and sector (ppp_wickn.correlator, tested against exact Fock-space traces in test_ppp_wickn.py):
   correlator[i, j, tau] = 1/n_src sum_s <O_i(s + tau) O_j^+(s)>, the full (not connected) physical correlator:
@@ -65,7 +68,9 @@ def main(argv=None):
     p.add_argument("yml")
     p.add_argument("--ops", required=True, help="operator set (ppp_wickn.save_operator_set)")
     p.add_argument("--h5", help="ensemble file (default: fileIO: h5file of the yml)")
-    p.add_argument("--stage1", help="stage-1 file of the same chain (per-configuration weights)")
+    wg = p.add_mutually_exclusive_group()
+    wg.add_argument("--stage1", help="stage-1 file of the same chain (per-configuration weights)")
+    wg.add_argument("--weights", help="npz with arrays ids and weight (per-configuration weights)")
     p.add_argument("-o", "--output", help="output file (default: wick/<h5 name>)")
     p.add_argument("--bin", type=int, default=1)
     p.add_argument("--max-configs", type=int, default=0)
@@ -113,8 +118,15 @@ def main(argv=None):
             if missing:
                 raise SystemExit(f"{len(missing)} configurations are missing in {args.stage1} (first {missing[0]})")
             w_cfg = {i: w_all[pos[i]] for i in ids}
+    elif args.weights:
+        wf = np.load(args.weights)
+        pos = {int(i): k for k, i in enumerate(wf["ids"])}
+        missing = [i for i in ids if i not in pos]
+        if missing:
+            raise SystemExit(f"{len(missing)} configurations are missing in {args.weights} (first {missing[0]})")
+        w_cfg = {i: wf["weight"][pos[i]] for i in ids}
     elif bridge or mu != 0.0 or float(sysyml.get("offset", 0.0)) != 0.0:
-        raise SystemExit("bridge-link or complex-action run: --stage1 is needed for the weights")
+        raise SystemExit("bridge-link or complex-action run: --stage1 or --weights is needed for the weights")
 
     B = max(1, args.bin)
     nb = len(ids) // B
