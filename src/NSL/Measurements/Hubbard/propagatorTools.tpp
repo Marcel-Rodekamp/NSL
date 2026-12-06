@@ -40,8 +40,8 @@ namespace NSL::Measure::Hubbard::PropagatorTools {
  *  (32 perylene configurations at beta = 90). The host round trip is free for small systems
  *  but slows a GPU run down for Nx >~ 100 (Nx = 112: 1.6x, Nx = 200: 2.1x).
  *  (Measurements by P. Sinilkov.)
- *  With deviceQR = true the factorisation stays on the GPU, with the columns scaled to max |x| ~ 1
- *  first (udtEquilibrated); a non-finite result is recomputed on the host.
+ *  With deviceQR = true (the default) the factorisation stays on the GPU, with the columns scaled to
+ *  max |x| ~ 1 first (udtEquilibrated); a non-finite result is recomputed on the host.
  */
 template<NSL::Concept::isNumber Type>
 std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> udt(const NSL::Tensor<Type> & t);
@@ -63,9 +63,12 @@ std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> udtEquilibrate
     return std::make_tuple(NSL::Tensor<Type>(Q), NSL::Tensor<Type>(D), NSL::Tensor<Type>(R));
 }
 
-//! Where udt factorises matrices that live on the GPU: false (default) on the host (LAPACK), true on the device
-//! (udtEquilibrated, host fallback for a non-finite result). The propagator program sets it from `measurements: QR:`.
-inline bool deviceQR = false;
+//! Where udt factorises matrices that live on the GPU: true (default) on the device (udtEquilibrated, host fallback
+//! for a non-finite result), false on the host (LAPACK). The propagator program sets it from `measurements: QR:`.
+//! A100 (job 15968819, 2026-12-06): the QR alone is 3.3x / 6.9x / 8.6x faster than the host (32 cores) at
+//! Nx = 436 / 872 / 1308; the eigenbasis measurement of a (7,5)x1 configuration (Nt = 96, 4 sources) takes 13 s
+//! instead of 55 s, with results equal to 8e-14 relative.
+inline bool deviceQR = true;
 
 template<NSL::Concept::isNumber Type>
 std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> udt(const NSL::Tensor<Type> & t){

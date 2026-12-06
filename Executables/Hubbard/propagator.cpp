@@ -17,9 +17,9 @@
  *      every: 4                   optional, default 1: measure only the configurations whose ID is a
  *                                 multiple of this number (a fixed grid, so --config and reruns do
  *                                 not shift it; components already in the file are kept)
- *      QR: host                   optional, GPU runs only: where the UDT factorisations happen, host
- *                                 (LAPACK, default) or device (CUDA, columns pre-scaled; a non-finite
- *                                 result is recomputed on the host). See PropagatorTools::udt.
+ *      QR: device                 optional, GPU runs only: where the UDT factorisations happen, device
+ *                                 (CUDA, columns pre-scaled, default; a non-finite result is recomputed
+ *                                 on the host) or host (LAPACK). See PropagatorTools::udt.
  *      wallSources: [...]         momentum: blocks x bands x Nx entries [re, im]
  *      momenta: [...]             optional labels of the wall sources, stored with the data
  *      fermiWindow: {below: 1, above: 0}

@@ -197,6 +197,7 @@ TEST_CASE("PropagatorTools: the device QR on the GPU", "[Measurements,propagator
     // Backward error and orthogonality of the device factors; D agrees with the host only for a well-conditioned
     // matrix (the small R_kk of a strongly graded one depend on the rounding of the implementation, LAPACK or CUDA).
     namespace PT = NSL::Measure::Hubbard::PropagatorTools;
+    const bool saved = PT::deviceQR;   // restored at the end: later tests see the default
     for (double g : {1.0, 10.0, 30.0}) {
         const torch::Tensor M = gradedBatch(5, 64, g, torch::kCUDA);
         const NSL::Tensor<Type> Mt(M);
@@ -234,4 +235,5 @@ TEST_CASE("PropagatorTools: the device QR on the GPU", "[Measurements,propagator
             WARN("the device QR stayed finite at grading e^+-200: fallback not exercised");
         }
     }
+    PT::deviceQR = saved;
 }
