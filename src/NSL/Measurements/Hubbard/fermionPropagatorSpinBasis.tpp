@@ -280,13 +280,21 @@ class FermionPropagatorSpinBasis: public Measurement {
         }
     }
 
-    //! Reads every stored configuration with ID >= startConfig into phi_ and calls f(cfgID)
+    //! Reads every stored configuration with ID >= startConfig into phi_ and calls f(cfgID); with params["every"] = N > 1
+    //! only the IDs that are multiples of N (a fixed grid: reruns and startConfig do not shift it)
     template<typename Function>
     void forConfigurations_(NSL::size_t startConfig, Function f){
         auto [minCfg, maxCfg] = this->h5_.getMinMaxConfigs(std::string(basenode_) + "/markovChain");
         const NSL::size_t firstCfg = std::max<NSL::size_t>(minCfg, startConfig);
-        NSL::Logger::info("Found configurations {} to {}; measuring from {}", minCfg, maxCfg, firstCfg);
+        const NSL::size_t every = this->params_.contains("every") ? this->params_["every"].template to<NSL::size_t>() : 1;
+        if (every < 1) { throw std::runtime_error("measurements: every must be a positive integer"); }
+        if (every == 1) {
+            NSL::Logger::info("Found configurations {} to {}; measuring from {}", minCfg, maxCfg, firstCfg);
+        } else {
+            NSL::Logger::info("Found configurations {} to {}; measuring the multiples of {} from {}", minCfg, maxCfg, every, firstCfg);
+        }
         for (NSL::size_t cfgID = firstCfg; cfgID <= NSL::size_t(maxCfg); ++cfgID) {
+            if (cfgID % every) { continue; }
             // configuration IDs need not be contiguous; a missing field would otherwise leave the
             // previous phi_ in place and write its propagators under this ID
             const std::string phiNode = fmt::format("{}/markovChain/{}/phi", std::string(basenode_), cfgID);

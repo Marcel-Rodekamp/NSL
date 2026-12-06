@@ -14,6 +14,9 @@
  *                                 wallSources are given, eigenbasis if eigenvalueIndices or
  *                                 fermiWindow are given, otherwise spatial.
  *      Number Time Sources: 4     optional, default 1
+ *      every: 4                   optional, default 1: measure only the configurations whose ID is a
+ *                                 multiple of this number (a fixed grid, so --config and reruns do
+ *                                 not shift it; components already in the file are kept)
  *      wallSources: [...]         momentum: blocks x bands x Nx entries [re, im]
  *      momenta: [...]             optional labels of the wall sources, stored with the data
  *      fermiWindow: {below: 1, above: 0}
@@ -279,6 +282,13 @@ int propagator(NSL::Parameter & params){
 
     params["Number Time Sources"] = meas["Number Time Sources"] ? meas["Number Time Sources"].as<NSL::size_t>() : NSL::size_t(1);
 
+    // measure only the configuration IDs that are multiples of `every`
+    if (present(meas["every"])) {
+        const int every = nonNegativeInt(meas["every"], "measurements: every");
+        if (every < 1) { throw std::runtime_error("measurements: every must be a positive integer (got 0)"); }
+        params["every"] = NSL::size_t(every);
+    }
+
     // the propagators are measured with QR, whatever the HMC uses
     if (yml["stability"] && yml["stability"].as<std::string>() != "QR") {
         NSL::Logger::warn("stability: {} applies to the HMC only; propagators are measured with QR "
@@ -316,7 +326,8 @@ int propagator(NSL::Parameter & params){
 
     std::string list;
     for (const std::string & b: blocks) { list += (list.empty() ? "" : ", ") + b; }
-    NSL::Logger::info("Measuring {} propagators in the {} basis, from configuration {}", list, basis, startConfig);
+    NSL::Logger::info("Measuring {} propagators in the {} basis, from configuration {}{}", list, basis, startConfig,
+        params.contains("every") ? fmt::format(", configuration IDs that are multiples of {}", params["every"].to<NSL::size_t>()) : std::string());
 
     // the ensemble file must exist and is never truncated; --overwrite only replaces results
     NSL::H5IO h5(params["h5file"].to<std::string>(), NSL::File::ReadWrite);
