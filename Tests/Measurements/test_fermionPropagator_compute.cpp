@@ -194,18 +194,44 @@ TEST_CASE("PropagatorTools: the device QR on the GPU", "[Measurements,propagator
         WARN("no CUDA device: GPU test skipped");
         return;
     }
-    // |x| up to e^+-400 ~ 1e+-174 for g = 200: beyond torch's CUDA QR without the column scaling
-    for (double g : {1.0, 30.0, 200.0}) {
+    // Backward error and orthogonality of the device factors; D agrees with the host only for a well-conditioned
+    // matrix (the small R_kk of a strongly graded one depend on the rounding of the implementation, LAPACK or CUDA).
+    namespace PT = NSL::Measure::Hubbard::PropagatorTools;
+    for (double g : {1.0, 10.0, 30.0}) {
         const torch::Tensor M = gradedBatch(5, 64, g, torch::kCUDA);
         const NSL::Tensor<Type> Mt(M);
-        NSL::Measure::Hubbard::PropagatorTools::deviceQR = true;
-        auto [U, D, V] = NSL::Measure::Hubbard::PropagatorTools::udt(Mt);
-        NSL::Measure::Hubbard::PropagatorTools::deviceQR = false;
-        auto [U0, D0, V0] = NSL::Measure::Hubbard::PropagatorTools::udt(Mt);
+        PT::deviceQR = true;
+        auto [U, D, V] = PT::udt(Mt);
+        PT::deviceQR = false;
+        auto [U0, D0, V0] = PT::udt(Mt);
         INFO(fmt::format("grading e^+-{}", g));
-        CHECK(torch::Tensor(U).is_cuda());
+        const torch::Tensor u = torch::Tensor(U);
+        CHECK(u.is_cuda());
         CHECK(columnError(M, U, D, V) < 1e-12);
-        const torch::Tensor d = torch::Tensor(D), d0 = torch::Tensor(D0);
-        CHECK(((d - d0).abs() / d0.abs()).max().cpu().item<double>() < 1e-10);
+        const torch::Tensor eye = torch::eye(64, u.options());
+        CHECK((torch::matmul(u.mH(), u) - eye).abs().max().cpu().item<double>() < 1e-12);
+        if (g == 1.0) {
+            const torch::Tensor d = torch::Tensor(D), d0 = torch::Tensor(D0);
+            CHECK(((d - d0).abs() / d0.abs()).max().cpu().item<double>() < 1e-10);
+        }
+    }
+    // |x| from 1e-174 to 1e174: the trailing block of a column falls below 1e-154 during the elimination and torch's
+    // CUDA QR returns NaN even with the column scaling; udt then recomputes on the host and returns its result
+    {
+        const torch::Tensor M = gradedBatch(5, 64, 200.0, torch::kCUDA);
+        const NSL::Tensor<Type> Mt(M);
+        auto [Ue, De, Ve] = PT::udtEquilibrated(Mt);
+        PT::deviceQR = true;
+        auto [U, D, V] = PT::udt(Mt);
+        PT::deviceQR = false;
+        auto [U0, D0, V0] = PT::udt(Mt);
+        const bool deviceFinite = torch::isfinite(torch::Tensor(Ue)).all().item<bool>()
+            && torch::isfinite(torch::Tensor(Ve)).all().item<bool>();
+        if (!deviceFinite) {
+            CHECK(torch::equal(torch::Tensor(U), torch::Tensor(U0)));
+            CHECK(torch::equal(torch::Tensor(V), torch::Tensor(V0)));
+        } else {
+            WARN("the device QR stayed finite at grading e^+-200: fallback not exercised");
+        }
     }
 }
