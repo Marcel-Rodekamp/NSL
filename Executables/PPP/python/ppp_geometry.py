@@ -24,7 +24,10 @@ pi-stacks (`--layers L`): L copies of the molecule `--layer-distance` Angstrom a
 the hop `--interlayer-hopping` (eclipsed, on-top hops only). With on-top hops only the stack stays bipartite (the
 second layer's sublattices swap), so it stays sign-free at mu = 0; further-neighbour interlayer hops would break that.
 
-HMC extras: `--bridge` writes the multi-slice bridge (theta pi/2, slice all), `--mode-flips N` the mode flips.
+HMC extras: `--bridge` writes the multi-slice bridge (`--bridge-theta`, default 0.9 pi; `--bridge-slice`, default all),
+`--mode-flips N` the mode flips. The default theta was pi/2 until 2026-12-07; 0.9 pi gave the four-field correlators of
+the singlet-fission validation (8-site polyenes and a pi-dimer, beta kappa = 8 and 24) lighter tails and 0.5-0.8x the
+errors at the same cost (NSL-notes, deck 10, "Bridge scan").
 Measurements: `--measure spatial eigenbasis` and `--eigenvalue-indices all` (or a list, or `--fermi-window B A`) for
 the multi-fermion correlators of ppp_reduce_wick.py.
 """
@@ -255,8 +258,8 @@ def yml_text(name, args):
     ]
     if args.bridge:
         lines += ["  bridge:                       # multi-slice bridge link; the analysis reweights by 1/Lambda",
-                  f"    theta: {math.pi / 2!r}",
-                  "    slice: all"]
+                  f"    theta: {args.bridge_theta!r}",
+                  f"    slice: {args.bridge_slice}"]
     if args.mode_flips:
         lines.append(f"  mode flips: {args.mode_flips}")
     lines += [
@@ -333,7 +336,10 @@ def main(argv=None):
                    help="MD trajectory length (default: pi/2 with Fourier acceleration, else 1)")
     p.add_argument("--Nradial", type=int, default=1)
     p.add_argument("--radial-scale", type=float, default=None, help="default: 1/sqrt(Nt*Nx) (arXiv:2504.01575)")
-    p.add_argument("--bridge", action="store_true", help="multi-slice bridge link (theta pi/2, slice all)")
+    p.add_argument("--bridge", action="store_true", help="multi-slice bridge link")
+    p.add_argument("--bridge-theta", type=float, default=0.9 * math.pi,
+                   help="bridge angle theta in radians (default 0.9 pi; 1/Lambda <= 1/cos^2(theta/2))")
+    p.add_argument("--bridge-slice", default="all", help="bridge slice: a time slice or `all` (default)")
     p.add_argument("--mode-flips", type=int, default=0)
     p.add_argument("--measure", nargs="+", default=["spatial"], choices=["spatial", "momentum", "eigenbasis", "both"])
     p.add_argument("--eigenvalue-indices", nargs="+", default=None, help="eigenbasis window: `all` or positions")

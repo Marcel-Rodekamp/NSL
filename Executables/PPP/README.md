@@ -51,7 +51,12 @@ lists) can be generated with `python/ppp_geometry.py`, e.g.
 ```sh
 python python/ppp_geometry.py perylene --beta 40 --Nt 160 --autotune -o perylene_b40.yml
 python python/ppp_geometry.py perylene --bridge-hopping 0.9 ...   # rescale the 2 inter-naphthalene bonds
+python python/ppp_geometry.py perylene --bridge --mode-flips 4 ...  # multi-slice bridge (theta 0.9 pi) + mode flips
 ```
+
+`--bridge` writes the multi-slice bridge link with `--bridge-theta` (default 0.9π; π/2 until 2026-12-07) on
+`--bridge-slice` (default `all`). In the singlet-fission validation (8-site polyenes and a π-dimer, βκ = 8 and 24)
+0.9π gave the four-field correlators lighter tails and 0.5–0.8× the errors of π/2 at the same cost.
 
 `<build>` below is the build directory, `build/` if you follow *Build on macOS with Homebrew
 (tested)* in the top-level [README](../../README.md).
@@ -125,7 +130,14 @@ python python/ppp_geometry.py perylene --bridge-hopping 0.9 ...   # rescale the 
   2. build an operator set with the builders of `ppp_wickn` and `ppp_wickn.save_operator_set`;
   3. `python ppp_reduce_wick.py run.yml --ops ops.h5 --stage1 reduced/run.h5 --bin B` (stage-1 file for the
      bridge-link and phase weights);
-  4. `ppp_analysis.WickChain` and `wick_bins` give reweighted pseudo-bins for the GEVP.
+  4. `ppp_analysis.WickChain` and `wick_bins` give reweighted pseudo-bins for the GEVP;
+     `python ppp_wick_spectrum.py run.yml --ops ops.h5 --wick wick/run_c*.h5` gives the GEVP energies of every
+     sector, and `ppp_edcheck.py` the same against exact diagonalization (≤ 8 sites).
+
+  Both check heavy tails (`ppp_analysis.wick_tail_profile`): the Hill exponent α of the diagonal correlators per
+  configuration, and `tau_tail`, up to which α ≥ 2. Beyond it the variance is infinite and bin errors are unreliable
+  (four-field correlators: z² up to 2.5–3 against exact), so fit windows reaching past it are marked
+  (`--tails warn`) or ended there (`--tails clip`).
 
   Values are full correlators, operator-ordered at `τ = 0`, with the antiperiodic sign applied to odd operators whose
   sink wraps around `β`. Unlike stage 2 there is no restriction to `mu = 0`; only the charge-conjugation map needs a

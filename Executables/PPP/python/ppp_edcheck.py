@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """End-to-end check of the multi-fermion pipeline against exact diagonalization at the same delta (small lattices).
 
-    python ppp_edcheck.py run.yml --ops ops.h5 [--wick wick/run_c*.h5] [--ed ed.h5] [--binsize B]
-                          [--t0 0.5] [--td 1.0] [--window 0.5 3.0] [--sectors ...] [-o report.txt]
+    python ppp_edcheck.py run.yml --ops ops.h5 [--wick wick/run_c*.h5] [--ed ed.h5] [--binsize B] [--tol TOL]
+                          [--t0 0.5] [--td 1.0] [--window 0.5 3.0] [--tails warn|clip|off] [--sectors ...]
+                          [-o report.txt]
 
 Input: the operator set (ppp_opset.py) and the ppp_reduce_wick.py files of the chains of one run (the same yml
 physics, any seeds). The exact correlators of the same operators, Tr[W^(Nt-tau) O_i W^tau O_j^+]/Tr W^Nt with
@@ -23,6 +24,10 @@ Checks, per sector (the vacuum channel with <O_i><O_j^+> subtracted, as ppp_anal
      so the real part kept by wick_bins is zero identically and tests nothing; the test is the imaginary part, whose
      average vanishes only if the ensemble is symmetric under phi -> -phi. Reported: mean z^2 and max |z| of the
      imaginary part, the largest real part (rounding level), and the exact block
+  4. tails (ppp_analysis.wick_tail_profile): the Hill exponent alpha of the diagonal correlators per configuration
+     and tau_tail, up to which alpha >= 2. Beyond it the bin errors are unreliable; --tails warn (default) marks
+     the states whose fit window reaches beyond tau_tail ("beyond tails"), clip ends the windows there, off skips it.
+Thermal truncation (--tol): default ed_default_tol(beta), 1e-12 up to beta kappa = 8 and smaller above.
 Times (t0, td, window) are imaginary times tau in units of 1/kappa.
 """
 
@@ -111,6 +116,14 @@ def exact_reference(yml, ops_path, ed_path, sectors=None, tol=1e-12, verbose=Tru
     return out
 
 
+def ed_default_tol(beta):
+    """default thermal truncation of the exact reference: the pairs of states it drops add at most ~tol to a
+    correlator, which must stay small against the smallest correlator, ~e^(-beta E / 2) at tau = beta/2. 1e-12
+    suffices up to beta kappa = 8; above, 1e-12 e^(-4 (beta - 8)), which gives the 1e-40 that was checked to be
+    converged at beta kappa = 24 (V0 of the singlet-fission validation; 1e-12 is wrong there beyond tau = beta/4)."""
+    return 1e-12 * float(np.exp(-4.0 * max(0.0, float(beta) - 8.0)))
+
+
 def sector_info(ops_path):
     info = {}
     with h5py.File(ops_path, "r") as f:
@@ -127,7 +140,7 @@ def _real_sym(C):
     return 0.5 * (C + np.swapaxes(C, -1, -2))
 
 
-def check_sector(name, chains, ref, info, binsize, delta, t0, td, window, max_rel_err):
+def check_sector(name, chains, ref, info, binsize, delta, t0, td, window, max_rel_err, tails="warn"):
     vac = bool(info["vacuum"])
     bins = pa.wick_bins(chains, name, binsize, subtract_vacuum=vac)          # (nb, Nt, n, n)
     C_ed = ref["C"] - (np.einsum("i,j->ij", ref["ex"][0], ref["ex"][1])[:, :, None] if vac else 0)
@@ -155,7 +168,13 @@ def check_sector(name, chains, ref, info, binsize, delta, t0, td, window, max_re
                    null_real_max=float(np.max(np.abs(bins[:, :, :a, a:]))),
                    null_exact=float(np.max(np.abs(ref["C"][:a, a:]))))
         return res
+    prof = pa.wick_tail_profile(chains, name) if tails != "off" else None
     st = pa.state_energies(bins, delta, t0, td, window, max_rel_err=max_rel_err)
+    if prof is not None and tails == "clip" and np.isfinite(prof["tau_tail"]):
+        st = pa.state_energies(bins, delta, t0, td, window, max_rel_err=max_rel_err,
+                               overrides={k: pa.clip_window(w, prof["t_tail"]) or (0, 0)
+                                          for k, w in enumerate(st["windows"])})
+        st["windows"] = [None if w == (0, 0) else w for w in st["windows"]]
     v = pa.gevp_vectors(C_ed, t0, td)
     proj_ed = pa.gevp_project(C_ed, v)
     E_ed = np.array([pa.fit_exp(proj_ed[:, k], st["corr_err"][:, k] if w is not None else np.ones(len(proj_ed)),
@@ -166,6 +185,9 @@ def check_sector(name, chains, ref, info, binsize, delta, t0, td, window, max_re
                      for k, w in enumerate(st["windows"])])
     res.update(E=st["E"].tolist(), dE=st["dE"].tolist(), windows=[list(w) if w else None for w in st["windows"]],
                E_ed=E_ed.tolist(), E_hv=E_hv.tolist(), levels=[(E, abs(w)) for E, w in ref["levels"]])
+    if prof is not None:
+        res.update(tails=dict(taus=prof["taus"].tolist(), alpha=prof["alpha"].tolist(), tau_tail=prof["tau_tail"],
+                              t_tail=prof["t_tail"], per=prof["per"], note=pa.tail_note(prof)))
     return res
 
 
@@ -179,6 +201,9 @@ def report(results, delta):
                          f"{r['null_zmax']:.1f}; real part max |bin| = {r['null_real_max']:.1e} (zero per configuration);"
                          f" exact max |C| = {r['null_exact']:.1e}")
             continue
+        tl = r.get("tails")
+        if tl is not None:
+            lines.append("    " + tl["note"])
         for k, (E, dE, Ee, Eh, w) in enumerate(zip(r["E"], r["dE"], r["E_ed"], r["E_hv"], r["windows"])):
             if w is None or not np.isfinite(E):
                 continue
@@ -186,9 +211,10 @@ def report(results, delta):
             pull_ed = (E - Ee) / dE if dE > 0 else np.nan
             near = min(r["levels"], key=lambda x: abs(x[0] - E))[0] if r["levels"] else np.nan
             flag = "ok" if abs(pull) <= 2 else "DEVIATES"
+            beyond = "  beyond tails" if tl is not None and np.isfinite(tl["tau_tail"]) and w[1] > tl["t_tail"] else ""
             lines.append(f"    state {k}: E_HMC = {E:.4f}({dE:.4f})  exact, same vectors {Eh:.4f}: pull {pull:+.1f} {flag:8s}"
                          f" exact GEVP {Ee:.4f} ({pull_ed:+.1f})  nearest gap {near:.4f}"
-                         f"  (tau {w[0] * delta:g}-{w[1] * delta:g})")
+                         f"  (tau {w[0] * delta:g}-{w[1] * delta:g}){beyond}")
         if r["levels"]:
             lines.append("    exact lattice gaps reached from the ground state (E, weight): "
                          + ", ".join(f"{E:.4f} ({wt:.2f})" for E, wt in r["levels"][:8]))
@@ -208,7 +234,10 @@ def main(argv=None):
     p.add_argument("--td", type=float, default=1.0)
     p.add_argument("--window", type=float, nargs=2, default=(0.5, 3.0))
     p.add_argument("--max-rel-err", type=float, default=0.25)
-    p.add_argument("--tol", type=float, default=1e-12, help="thermal truncation of the exact reference")
+    p.add_argument("--tol", type=float, default=None,
+                   help="thermal truncation of the exact reference (default: ed_default_tol(beta))")
+    p.add_argument("--tails", choices=["warn", "clip", "off"], default="warn",
+                   help="heavy-tail check: mark (warn) or end (clip) fit windows beyond tau_tail, or skip it (off)")
     p.add_argument("--sectors", nargs="+", default=None)
     p.add_argument("-o", "--output", help="report file (also <output>.json)")
     args = p.parse_args(argv)
@@ -217,7 +246,8 @@ def main(argv=None):
         yml = yaml.safe_load(fh)
     info = sector_info(args.ops)
     names = [s for s in sorted(info) if args.sectors is None or s in args.sectors]
-    ref = exact_reference(yml, args.ops, args.ed or os.path.splitext(args.ops)[0] + "_ed.h5", names, args.tol)
+    tol = args.tol if args.tol is not None else ed_default_tol(yml["system"]["beta"])
+    ref = exact_reference(yml, args.ops, args.ed or os.path.splitext(args.ops)[0] + "_ed.h5", names, tol)
     if not args.wick:
         for s in names:
             print(f"{s:26s} exact lattice gaps (weight): "
@@ -229,11 +259,12 @@ def main(argv=None):
     binsize = args.binsize or max(chains[0].bin, (nconf // 200) // chains[0].bin * chains[0].bin)
     t0, td = pa.tau_slice(args.t0, delta, "t0"), pa.tau_slice(args.td, delta, "td")
     window = pa.tau_window(args.window, delta)
-    results = [check_sector(s, chains, ref[s], info[s], binsize, delta, t0, td, window, args.max_rel_err)
+    results = [check_sector(s, chains, ref[s], info[s], binsize, delta, t0, td, window, args.max_rel_err, args.tails)
                for s in names]
     head = (f"# {yml['system']['name']}: beta = {yml['system']['beta']}, Nt = {yml['system']['Nt']}, delta = {delta:g};"
             f" {len(chains)} chains, {nconf} configurations, bins of {binsize}; GEVP t0 = {args.t0:g}, td = {args.td:g},"
-            f" window {args.window[0]:g}-{args.window[1]:g} (tau in 1/kappa; energies E/kappa)")
+            f" window {args.window[0]:g}-{args.window[1]:g} (tau in 1/kappa; energies E/kappa); ED tol {tol:.1e};"
+            f" tails {args.tails}")
     text = head + "\n" + report(results, delta)
     print(text)
     if args.output:
