@@ -2,7 +2,7 @@
 """Reduction with the general Wick engine: correlator matrices of multi-fermion operators of a measured ensemble.
 
     python ppp_reduce_wick.py chain.yml --ops opset.h5 [--h5 chain.h5] [--stage1 reduced.h5] [-o wick.h5]
-                              [--bin 1] [--max-configs N] [--overwrite]
+                              [--bin 1] [--max-configs N] [--sectors A,B] [--overwrite]
 
 Input
   chain.yml, and its h5 file (fileIO: h5file) with window-projected propagators of every configuration, written by
@@ -13,9 +13,12 @@ Input
   --ops: an operator set (ppp_wickn.save_operator_set): sectors of operators on the same window. A set written in
   symmetry-adapted orbitals (adapted_basis U, from ppp_opset.py for windows with degenerate levels) gets the blocks
   rotated to those orbitals, U^+ G U, before the contractions.
-  --stage1: the stage-1 file of the same chain (ppp_reduce.py or measure_PPP); required for bridge-link or complex-
-  action runs. Its per-configuration weights (ppp_analysis.config_weights: 1/Lambda, e^{-i Im S}) multiply every
-  value before binning, exactly as in stages 1 and 2.
+  --stage1: the stage-1 file of the same chain (ppp_reduce.py or measure_PPP); required for complex-action runs and
+  for bridge-link runs on a partial window. Its per-configuration weights (ppp_analysis.config_weights: 1/Lambda,
+  e^{-i Im S}) multiply every value before binning, exactly as in stages 1 and 2. Without it, a bridge-link run on a
+  complete window (m = Nx, e.g. propagators re-measured in the eigenbasis only) gets 1/Lambda from the equal-time
+  blocks, G(t, t) = V E(t) V^+ in the site basis (window_bridge_weight; the same Lambda as ppp_reduce.bridge_lambda).
+  --sectors: only these sectors of the set (comma-separated names).
 
 Per configuration and sector (ppp_wickn.correlator, tested against exact Fock-space traces in test_ppp_wickn.py):
   correlator[i, j, tau] = 1/n_src sum_s <O_i(s + tau) O_j^+(s)>, the full (not connected) physical correlator:
@@ -30,7 +33,7 @@ Per configuration and sector (ppp_wickn.correlator, tested against exact Fock-sp
 Output (plain h5py; b = bin of --bin consecutive configurations; bins of weight * value, as in stage 2):
   attrs                         stage = "wick", VERSION, name, Nt, Nx, beta, delta, mu, sources, m, bin, n_bins,
                                 n_configs, contact_terms = 1, wrap_sign = 1, ops_file, input_h5,
-                                disconnected ("all slices" or "sources")
+                                disconnected ("all slices" or "sources"), weights_from ("stage1", "window", "none")
   weights                       (b,) bin averages of the weight (1 without bridge link and phase)
   config/first_id               (b,) first configuration id of every bin
   window/eigenvectors           (Nx, m) the measured window; adapted_basis (m, m) if the set has one
@@ -69,6 +72,33 @@ def blocks(group, sources, Nt):
     return F, B, r1.read_tensor(group["invM[t,t]"])
 
 
+def window_bridge_weight(E, V, theta, slc):
+    """1/Lambda of one configuration from its equal-time eigenbasis blocks E (Nt, m, m) on a complete window
+    (V unitary, m = Nx): G(t, t) = V E(t) V^+ in the site basis, then ppp_reduce.bridge_lambda"""
+    Gtt = V @ E @ np.conj(V).T
+    lam, _ = r1.bridge_lambda(r1.bridge_block(Gtt, slc), theta)
+    return 1.0 / lam
+
+
+def weight_source(args, yml, fin, name, V):
+    """how the per-configuration weights are obtained: ("stage1", None), ("window", (theta, slice)) or ("none", None);
+    raises SystemExit when neither works"""
+    sysyml = yml["system"]
+    complex_action = float(sysyml.get("mu", 0.0)) != 0.0 or float(sysyml.get("offset", 0.0)) != 0.0
+    if args.stage1:
+        return "stage1", None
+    bridge = f"{name}/Meta/bridge" in fin
+    if complex_action:
+        raise SystemExit("complex-action run: --stage1 is needed for the weights")
+    if not bridge:
+        return "none", None
+    complete = V is not None and V.shape[0] == V.shape[1] and np.allclose(np.conj(V).T @ V, np.eye(V.shape[1]),
+                                                                          atol=1e-10)
+    if not complete:
+        raise SystemExit("bridge-link run on a partial window: --stage1 is needed for the weights")
+    return "window", r1.bridge_settings(yml, fin[f"{name}/Meta/bridge"])
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("yml")
@@ -78,6 +108,7 @@ def main(argv=None):
     p.add_argument("-o", "--output", help="output file (default: wick/<h5 name>)")
     p.add_argument("--bin", type=int, default=1)
     p.add_argument("--max-configs", type=int, default=0)
+    p.add_argument("--sectors", help="only these sectors (comma-separated names)")
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--disconnected", choices=["slices", "sources"], default="slices",
                    help="estimate of the fully disconnected part <O_i><O_j^+>: all time slices (default) or the "
@@ -95,6 +126,12 @@ def main(argv=None):
     if os.path.exists(out) and not args.overwrite:
         raise SystemExit(f"{out} exists (use --overwrite)")
     sectors, m, Vops = wn.load_operator_set(args.ops)
+    if args.sectors:
+        want = args.sectors.split(",")
+        unknown = [s for s in want if s not in sectors]
+        if unknown:
+            raise SystemExit(f"sectors {unknown} are not in {args.ops}")
+        sectors = {s: sectors[s] for s in want}
     U = wn.load_adapted_basis(args.ops)            # operators in adapted orbitals: rotate the blocks (ppp_opset)
     plans = {s: wn.Plan(ops, ops) for s, (_, ops, _) in sectors.items()}
     # sectors whose operators can have one-point functions (neutral, S_z = 0): the disconnected part is shifted there
@@ -116,11 +153,11 @@ def main(argv=None):
             raise SystemExit(f"the window of {h5in} has {V.shape[1]} orbitals, the operator set {m}")
         if V is not None and Vops is not None and not np.allclose(V if U is None else V @ U, Vops, atol=1e-10):
             raise SystemExit("the operator set was built on another window than the measured one")
-        bridge = f"{name}/Meta/bridge" in fin
+        wfrom, bridge_set = weight_source(args, yml, fin, name, V)
         sources = r1.sources_of(chain[f"{ids[0]}/propagator/eigenbasis/particle"])
 
     w_cfg = None
-    if args.stage1:
+    if wfrom == "stage1":
         st1 = pa.Chain(args.stage1)
         w_all = pa.config_weights(st1)
         if w_all is not None:
@@ -129,8 +166,6 @@ def main(argv=None):
             if missing:
                 raise SystemExit(f"{len(missing)} configurations are missing in {args.stage1} (first {missing[0]})")
             w_cfg = {i: w_all[pos[i]] for i in ids}
-    elif bridge or mu != 0.0 or float(sysyml.get("offset", 0.0)) != 0.0:
-        raise SystemExit("bridge-link or complex-action run: --stage1 is needed for the weights")
 
     B = max(1, args.bin)
     nb = len(ids) // B
@@ -143,7 +178,7 @@ def main(argv=None):
         a.update(dict(stage="wick", VERSION=VERSION, name=name, Nt=Nt, Nx=int(sysyml["nions"]), beta=beta,
                       delta=beta / Nt, mu=mu, sources=np.array(sources), m=m, bin=B, n_bins=nb, n_configs=nb * B,
                       contact_terms=1, wrap_sign=1, ops_file=os.path.abspath(args.ops), input_h5=os.path.abspath(h5in),
-                      disconnected="all slices" if shift else "sources",
+                      disconnected="all slices" if shift else "sources", weights_from=wfrom,
                       input_yml_text=yml_text, created=datetime.datetime.now().isoformat(timespec="seconds")))
         dtype_w = complex if (w_cfg is not None and np.iscomplexobj(next(iter(w_cfg.values())))) else float
         dw = fo.create_dataset("weights", (nb,), dtype_w)
@@ -169,9 +204,12 @@ def main(argv=None):
             wsum = 0.0
             for i in ids[b * B:(b + 1) * B]:
                 F, Bk, E = blocks(chain[f"{i}/propagator/eigenbasis/particle"], sources, Nt)
+                if wfrom == "window":
+                    w = window_bridge_weight(E, V, *bridge_set)
+                else:
+                    w = 1.0 if w_cfg is None else w_cfg[i]
                 if U is not None:
                     F, Bk, E = wn.rotate_blocks(U, F, Bk, E)
-                w = 1.0 if w_cfg is None else w_cfg[i]
                 wsum = wsum + w
                 for s, (_, ops, _) in sectors.items():
                     C = wn.correlator(plans[s], F, Bk, E, sources)          # (n, n, Nt)

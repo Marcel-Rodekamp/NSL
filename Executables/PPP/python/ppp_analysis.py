@@ -499,10 +499,21 @@ def effective_energy(c, delta):
         return np.log(c[..., :-1] / c[..., 1:]) / delta
 
 
-def gevp_vectors(C, t0, td):
+def gevp_vectors(C, t0, td, rcond=1e-10):
     """generalized eigenvectors of C(td) v = lambda C(t0) v for a symmetric correlator matrix C (Nt, m, m),
-    sorted by decreasing lambda (lowest energy first); normalized so that v^T C(t0) v = 1"""
-    w, v = sla.eigh(0.5 * (C[td] + C[td].T), 0.5 * (C[t0] + C[t0].T))
+    sorted by decreasing lambda (lowest energy first); normalized so that v^T C(t0) v = 1.
+    C(t0) must be positive definite. If it is not (noise, or operators that are linearly dependent within the
+    statistics), its eigen-directions with eigenvalue <= rcond times the largest are dropped and the GEVP is solved
+    on the rest, so fewer than m vectors come back."""
+    A, B0 = 0.5 * (C[td] + C[td].T), 0.5 * (C[t0] + C[t0].T)
+    lam, Q = np.linalg.eigh(B0)
+    keep = lam > rcond * lam.max()
+    if keep.all():
+        w, v = sla.eigh(A, B0)
+    else:
+        P = Q[:, keep] / np.sqrt(lam[keep])
+        w, u = np.linalg.eigh(P.T @ A @ P)
+        v = P @ u
     return v[:, np.argsort(w)[::-1]]
 
 
