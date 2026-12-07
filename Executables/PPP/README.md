@@ -247,6 +247,17 @@ python python/ppp_compare.py run.yml run.h5 run_ed.h5 --plot run.pdf
 matrix for a few stored configurations, then compares the time-source averaged ensemble
 propagators (binned jackknife errors) with the exact ones.
 
+`python/ppp_ed_wick.py` is the same benchmark for the multi-fermion correlators of `ppp_reduce_wick.py`: for an
+operator set (`ppp_wickn.save_operator_set`) it computes the exact `C_ij(τ)` and one-point functions of every sector
+at the same `Nt` (sparse one-spin operators, up to about 14 sites), and with `--spectrum n` the `n` lowest levels of
+the transfer matrix and of `H` in the sector of the ground state, with `S(S+1)`, the eigenvalues of the translations
+and the C2' parity of a `ppp_tube.py` symmetry file (`--symmetry`), and the overlaps `<n|O_j^+|0>`, `<0|O_i|n>`:
+
+```sh
+python python/ppp_ed_wick.py --self-test            # every operator kind against brute-force Fock-space traces
+python python/ppp_ed_wick.py run.yml --ops ops.h5 -o run_edw.h5 --symmetry tube_symmetry.h5 --spectrum 60
+```
+
 The benchmark inputs `yml/benzene_benchmark.yml` (β = 12) and
 `yml/naphthalene_benchmark.yml` (β = 20, βΔ ≈ 90 with Δ the bandwidth) use a screened Ohno
 interaction (t = 2.4 eV, U = 8 eV, ε = 2, bond length 1.4 Å): a standard parameter set for
