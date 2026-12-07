@@ -24,9 +24,15 @@ Per configuration and sector (ppp_wickn.correlator, tested against exact Fock-sp
   correlator[i, j, tau] = 1/n_src sum_s <O_i(s + tau) O_j^+(s)>, the full (not connected) physical correlator:
       operator-ordered at tau = 0 (contact terms included), antiperiodic sign applied to odd operators whose sink
       wraps around the time boundary
-      Its fully disconnected part <O_i(s + tau)><O_j^+(s)> (per configuration) is averaged over ALL time slices
-      instead of the source slices (--disconnected slices, the default; ppp_wickn.disconnected_shift): same mean,
-      less noise in every neutral S_z = 0 sector, above all the vacuum channel. The connected part keeps the sources.
+      --disconnected sources (the default): the full Wick contraction per source, disconnected part included.
+      --disconnected slices: the fully disconnected part <O_i(s + tau)><O_j^+(s)> averaged over ALL time slices
+      instead (ppp_wickn.disconnected_shift, stored as disconnected_shift). Same mean, but NOT for bridge-link
+      ensembles: they sample configurations near zeros of the determinant, where G ~ u v^T / lambda. A determinant of
+      G entries is linear in 1/lambda (matrix determinant lemma), so the full contraction is at most ~1/lambda^2
+      (both spins), which the measure ~lambda^2 cancels; the product of two separate one-point determinants is
+      ~1/lambda^4, and the shift, which separates it from the connected terms, has infinite variance for multi-field
+      operators (V2 decapentaene, N_t = 192: one configuration at s_min/s_max = 3e-7 gave a bin 1e7 times the
+      median). ppp_analysis.WickChain subtracts a stored shift by default.
   expectation[:, i] = (<O_i>, <O_i^+>), averaged over all time slices; subtract <O_i><O_j^+> (ensemble averages)
       in the analysis for operators with the quantum numbers of the vacuum
 
@@ -110,9 +116,9 @@ def main(argv=None):
     p.add_argument("--max-configs", type=int, default=0)
     p.add_argument("--sectors", help="only these sectors (comma-separated names)")
     p.add_argument("--overwrite", action="store_true")
-    p.add_argument("--disconnected", choices=["slices", "sources"], default="slices",
-                   help="estimate of the fully disconnected part <O_i><O_j^+>: all time slices (default) or the "
-                        "source slices of the connected part (before 2026-12-07)")
+    p.add_argument("--disconnected", choices=["slices", "sources"], default="sources",
+                   help="estimate of the fully disconnected part <O_i><O_j^+>: the source slices of the connected "
+                        "part (default) or all time slices (infinite variance on bridge-link ensembles; see above)")
     args = p.parse_args(argv)
 
     with open(args.yml) as fh:

@@ -848,8 +848,11 @@ class WickChain:
     """One file of ppp_reduce_wick.py: full correlator matrices (bins of weight * value) and one-point functions of
     the operator sectors of an operator set (ppp_wickn)."""
 
-    def __init__(self, path, discard=0):
+    def __init__(self, path, discard=0, disconnected="sources"):
+        if disconnected not in ("sources", "slices"):
+            raise ValueError(f"disconnected must be 'sources' or 'slices', not {disconnected!r}")
         self.path = path
+        self.disconnected = disconnected
         self.tag = os.path.splitext(os.path.basename(path))[0]
         m = RUN_RE.match(self.tag)
         self.run = m.group("run") if m else self.tag
@@ -879,8 +882,20 @@ class WickChain:
         return self._read("weights", rebin)
 
     def correlator(self, sector, rebin=1, t=None):
-        """bins of weight * <O_i(tau) O_j^+>, (nbins, Nt, n, n) complex (with t: (nbins, n, n))"""
-        return self._read(f"sectors/{sector}/correlator", rebin, t)
+        """bins of weight * <O_i(tau) O_j^+>, (nbins, Nt, n, n) complex (with t: (nbins, n, n)).
+        disconnected = "sources" (default): the fully disconnected part is the source-slice estimate, i.e. the full
+        Wick contraction per source. Files written with the all-slice estimate (ppp_reduce_wick.py --disconnected
+        slices) store the shift to it, which is subtracted here. "slices" keeps the shift: same mean, but on
+        bridge-link ensembles infinite variance for multi-field operators (configurations near a zero of the
+        determinant; see ppp_reduce_wick.py)."""
+        C = self._read(f"sectors/{sector}/correlator", rebin, t)
+        node = f"sectors/{sector}/disconnected_shift"
+        if self.disconnected == "sources":
+            with h5py.File(self.path, "r") as f:
+                has_shift = node in f
+            if has_shift:
+                C = C - self._read(node, rebin, t)
+        return C
 
     def expectation(self, sector, rebin=1):
         """bins of weight * (<O_i>, <O_i^+>), (nbins, 2, n)"""
