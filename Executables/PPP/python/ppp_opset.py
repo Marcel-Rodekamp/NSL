@@ -33,6 +33,12 @@ the ones already kept (Gram-Schmidt of their normal-ordered coefficients, relati
 --emax drops candidates above that energy. Each kept operator is scaled to unit norm of its normal-ordered
 coefficients.
 
+Degenerate levels (e.g. perylene with uniform hopping: four orbitals at +-kappa) are first rotated into orbitals with
+definite parities, with C pairing the empty and occupied partners orbital by orbital (adapted_window); the channels are
+built there and the kept operators rewritten in the measured orbitals, so the output refers to the stored window as
+always. Labels then name adapted orbitals; the rotation is stored as `adapted_basis`. Without degenerate levels nothing
+changes.
+
 --null-test adds, for every (q = 0, S = 0) parity class that has both C channels, a sector `null_<parities>` with
 the lowest C = - excitons and the lowest C = + triplet pairs: its off-diagonal block is zero on average when C is a
 symmetry (the selection rule of the singlet-fission campaign), the check of the sampling.
@@ -122,6 +128,74 @@ def window_rep(Vw, perm, tol=1e-8):
         raise ValueError("the window is not closed under a symmetry operation of the lattice")
     R[np.abs(R) < tol] = 0
     return R
+
+
+def adapted_window(Vw, eps, pos, K, V, deg_tol=1e-8, sym_tol=1e-6):
+    """U (orthogonal, block-diagonal in the degenerate levels of eps) such that the orbitals of Vw @ U have definite
+    parities under every generator, and C maps an empty level onto its occupied partner orbital by orbital.
+
+    Within a degenerate level the measured eigenvectors are arbitrary mixtures, so every symmetry image of a k-field
+    operator has up to d^k terms (d the degeneracy) and the projections of build_channels grow with every generator.
+    In the adapted basis the images are single terms. U is the identity when no level of the window is degenerate
+    (or the window is complex): then nothing changes."""
+    m = Vw.shape[1]
+    U = np.eye(m)
+    if np.iscomplexobj(Vw) and np.max(np.abs(np.imag(Vw))) > 1e-12:
+        return U
+    Vw = np.real(Vw)
+    order = np.argsort(eps, kind="stable")
+    levels, cur = [], [int(order[0])]
+    for a in order[1:]:
+        if abs(eps[a] - eps[cur[-1]]) <= deg_tol * max(1.0, abs(eps[a])):
+            cur.append(int(a))
+        else:
+            levels.append(cur)
+            cur = [int(a)]
+    levels.append(cur)
+    if all(len(lv) == 1 for lv in levels):
+        return U
+    reps = [window_rep(Vw, perm) for _, perm in symmetry_generators(pos, K, V, sym_tol)]
+    sub = r1.sublattice(K)
+    P = None
+    if sub is not None:
+        try:
+            P = np.real(wn.window_ph_matrix(Vw, sub))
+        except ValueError:
+            P = None
+    coef = np.sqrt([2.0, 3.0, 5.0, 7.0, 11.0, 13.0, 17.0][:len(reps)])   # distinct sums for distinct sign patterns
+    tol = 1e-8
+    done = set()
+    for lv in sorted(levels, key=lambda lv: -eps[lv[0]]):                  # empty levels first
+        if len(lv) == 1 or tuple(lv) in done:
+            continue
+        e = eps[lv[0]]
+        partner = None
+        if P is not None and abs(e) > tol:
+            partner = next((q for q in levels if len(q) == len(lv) and abs(eps[q[0]] + e) <= tol), None)
+        if e < -tol and partner is not None and tuple(partner) in done:
+            continue                                                          # set with its empty partner
+        M = sum(c * R[np.ix_(lv, lv)] for c, R in zip(coef, reps)) if reps else np.zeros((len(lv), len(lv)))
+        _, u = np.linalg.eigh(0.5 * (M + M.T))
+        U[np.ix_(lv, lv)] = u
+        done.add(tuple(lv))
+        if partner is not None and e > tol:
+            # s * (empty orbital k) = sum_b (P^T U)[b, k] v_b lies in the partner level: its orbital k
+            U[np.ix_(partner, partner)] = P[np.ix_(lv, partner)].T @ u
+            done.add(tuple(partner))
+    for R in reps:
+        Ra = U.T @ R @ U
+        if np.max(np.abs(Ra - np.diag(np.diag(Ra)))) > 1e-8:
+            print("note: the degenerate levels could not be symmetry-adapted; using the measured window as it is")
+            return np.eye(m)
+    return U
+
+
+def in_measured_basis(channels, U):
+    """the operators of channels built on the window Vw @ U, rewritten in the orbitals of Vw"""
+    out = {}
+    for name, ch in channels.items():
+        out[name] = dict(ch, items=[(lab, transform(op, U), twoS) for lab, op, twoS in ch["items"]])
+    return out
 
 
 def transform(op, R):
@@ -296,10 +370,12 @@ def null_test_sectors(channels, n_each=2):
     return out
 
 
-def write(path, channels, generators, Vw):
+def write(path, channels, generators, Vw, U=None):
     wn.save_operator_set(path, {k: v["items"] for k, v in channels.items()}, Vw.shape[1], Vw)
     with h5py.File(path, "a") as f:
         f.attrs["generators"] = np.array(generators or ["none"], dtype=h5py.string_dtype())
+        if U is not None:
+            f["adapted_basis"] = U          # operator labels refer to the orbitals of Vw @ U (adapted_window)
         for k, v in channels.items():
             g = f[f"sectors/{k}"]
             g.attrs["parities"], g.attrs["C"], g.attrs["vacuum"] = v["parities"], int(v["C"]), int(v["vacuum"])
@@ -344,15 +420,21 @@ def main(argv=None):
     Vw = measured_window(args.h5 or yml["fileIO"]["h5file"], yml["system"]["name"])
     lam = np.real(np.einsum("xa,xy,ya->a", np.conj(Vw), K, Vw))
     eps = -(lam + float(yml["system"].get("mu", 0.0)))
-    channels, gens = build_channels(Vw, eps, pos, K, V, args.families, args.spins, args.nmax, args.emax)
+    U = adapted_window(Vw, eps, pos, K, V)
+    adapted = not np.array_equal(U, np.eye(len(U)))
+    channels, gens = build_channels(Vw @ U if adapted else Vw, eps, pos, K, V, args.families, args.spins, args.nmax,
+                                    args.emax)
     if float(yml["system"].get("mu", 0.0)) != 0.0:
         channels = {k: v for k, v in channels.items() if v["C"] == 0}
     if args.null_test:
         channels.update(null_test_sectors(channels))
     if args.channels:
         channels = {k: v for k, v in channels.items() if k in args.channels}
-    write(args.output, channels, gens, Vw)
-    print(f"generators: {', '.join(gens) or 'none'}; window of {Vw.shape[1]} orbitals, eps = {np.round(eps, 4)}")
+    if adapted:
+        channels = in_measured_basis(channels, U)
+    write(args.output, channels, gens, Vw, U if adapted else None)
+    print(f"generators: {', '.join(gens) or 'none'}; window of {Vw.shape[1]} orbitals, eps = {np.round(eps, 4)}"
+          + ("; degenerate levels symmetry-adapted (labels refer to the adapted orbitals)" if adapted else ""))
     for k, v in channels.items():
         print(f"  {k:28s} {len(v['items']):2d} operators  E0 = {', '.join(f'{e:.3f}' for e in v['energies'])}"
               + ("  (vacuum channel)" if v["vacuum"] else ""))

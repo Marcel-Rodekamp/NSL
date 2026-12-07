@@ -11,7 +11,9 @@
   b. normal_order: the normal-ordered operator has the same Fock matrix as the original
   c. builder: every operator of every channel has the parities and the C eigenvalue of its channel (g(O) = p O,
      C(O) = c O as normal-ordered operators), the channels are linearly independent, and the point groups of a
-     polyene (C2h: one generator on the sites), an eclipsed pi-dimer (two) and perylene (D2h: two in the plane)
+     polyene (C2h: one generator on the sites), an eclipsed pi-dimer (two) and perylene (D2h: two in the plane);
+     with degenerate levels (benzene), building on the symmetry-adapted window (adapted_window) gives the same
+     channels and spans as building on the measured one, and nothing is rotated without degenerate levels
 """
 
 import os
@@ -157,6 +159,55 @@ def part_c(results):
             f"in {len(channels)} channels"] = (dev_p, TOL)
     results["c butadiene dimer: C eigenvalues"] = (dev_c, TOL)
     results["c butadiene dimer: operators of each channel linearly independent"] = (float(not rank_ok), 0.5)
+    results["c butadiene dimer (no degenerate level): adapted_window is the identity"] = (
+        float(not np.array_equal(po.adapted_window(Vw, eps, pos, K, V), np.eye(Vw.shape[1]))), 0.5)
+    part_c_degenerate(results)
+
+
+def part_c_degenerate(results):
+    """benzene (levels +-1 twofold), every orbital, the degenerate levels scrambled as LAPACK may return them: the
+    channels built on the symmetry-adapted window and rewritten in the measured orbitals have the same names, sizes,
+    energies and spans as those built on the measured window directly, and the parities and C of their channels"""
+    K, V, pos = _lattice("benzene")
+    lam, W = np.linalg.eigh(K)
+    Vw, eps = W[:, ::-1].copy(), -lam[::-1]
+    rng = np.random.default_rng(3)
+    for e in (-1.0, 1.0):
+        idx = np.nonzero(np.abs(eps - e) < 1e-8)[0]
+        Vw[:, idx] = Vw[:, idx] @ np.linalg.qr(rng.normal(size=(len(idx), len(idx))))[0]
+    U = po.adapted_window(Vw, eps, pos, K, V)
+    direct, _ = po.build_channels(Vw, eps, pos, K, V, nmax=200)
+    adapted, _ = po.build_channels(Vw @ U, eps, pos, K, V, nmax=200)
+    adapted = po.in_measured_basis(adapted, U)
+    same = sorted(direct) == sorted(adapted) and all(
+        len(direct[k]["items"]) == len(adapted[k]["items"])
+        and np.allclose(np.sort(direct[k]["energies"]), np.sort(adapted[k]["energies"])) for k in direct)
+    span_dev = 0
+    for k in direct:
+        vecs = [po.normal_order(op) for _, op, _ in direct[k]["items"] + adapted[k]["items"]]
+        keys = sorted(set().union(*vecs))
+        span_dev += np.linalg.matrix_rank(np.array([[v.get(x, 0) for x in keys] for v in vecs]), tol=1e-8) \
+            - len(direct[k]["items"])
+    reps = [po.window_rep(Vw, perm) for _, perm in po.symmetry_generators(pos, K, V)]
+    P = wn.window_ph_matrix(Vw, r1.sublattice(K))
+    dev_p = dev_c = 0.0
+    for ch in adapted.values():
+        for _, op, _ in ch["items"]:
+            no = po.normal_order(op)
+            for R, s in zip(reps, ch["parities"]):
+                dev_p = max(dev_p, _vec_diff(po.normal_order(po.transform(op, R)),
+                                             {k: (1 if s == "+" else -1) * v for k, v in no.items()}))
+            if ch["C"]:
+                dev_c = max(dev_c, _vec_diff(po.normal_order(wn.charge_conjugate(op, P)),
+                                             {k: ch["C"] * v for k, v in no.items()}))
+    results["c benzene, degenerate levels: adapted_window is not the identity"] = (
+        float(np.array_equal(U, np.eye(len(U)))), 0.5)
+    results[f"c benzene: adapted and direct channels alike ({len(direct)} channels: names, sizes, energies)"] = (
+        float(not same), 0.5)
+    results["c benzene: adapted and direct channels span the same operators"] = (float(span_dev), 0.5)
+    results[f"c benzene: parities of {sum(len(c['items']) for c in adapted.values())} adapted operators "
+            "(measured orbitals)"] = (dev_p, TOL)
+    results["c benzene: C eigenvalues of the adapted operators"] = (dev_c, TOL)
 
 
 def main():
