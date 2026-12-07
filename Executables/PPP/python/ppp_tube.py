@@ -518,6 +518,14 @@ def yml_text(tube, args, V, info):
         "  Nradial: 1",
         f"  radial scale: {radial!r}   # 1/sqrt(Nt*Nx) (arXiv:2504.01575)",
         "  Nhmc: 1",
+    ]
+    if args.bridge:     # same yml lines and defaults as ppp_geometry.py (singlet-fission branch)
+        lines += ["  bridge:                       # multi-slice bridge link; the analysis reweights by 1/Lambda",
+                  f"    theta: {args.bridge_theta!r}",
+                  f"    slice: {args.bridge_slice}"]
+    if args.mode_flips:
+        lines.append(f"  mode flips: {args.mode_flips}")
+    lines += [
         "",
         "Leapfrog:",
         f"  trajectory length: {math.pi / 2!r}   # pi/2, optimal for exact Fourier acceleration",
@@ -536,6 +544,10 @@ def yml_text(tube, args, V, info):
         f"  type: eigenbasis                # never spatial for tubes: (Nt, Nx, Nx) arrays, ~{gb:.2g} GB/configuration",
         "  fermiWindow: {below: 1, above: 0}   # hopping eigenvectors HOMO-1 .. LUMO with their degenerate partners",
         f"  Number Time Sources: {args.time_sources}",
+    ]
+    if args.measure_every > 1:
+        lines.append(f"  every: {args.measure_every}                        # measure configurations whose ID is a multiple")
+    lines += [
         "",
         "fileIO:",
         f"  h5file: {h5}",
@@ -625,6 +637,12 @@ def parser():
     p.add_argument("--force-scan", choices=("tree", "blocked"), default="blocked")
     p.add_argument("--block-size", type=int, default=None, help="force block size (default: HubbardExp::defaultBlockSize in NSL)")
     p.add_argument("--time-sources", type=int, default=4)
+    p.add_argument("--measure-every", type=int, default=1, help="measurements: every N (default 1: every configuration)")
+    p.add_argument("--bridge", action="store_true", help="multi-slice bridge link")
+    p.add_argument("--bridge-theta", type=float, default=0.9 * math.pi,
+                   help="bridge angle theta in radians (default 0.9 pi, as ppp_geometry.py; 1/Lambda <= 1/cos^2(theta/2))")
+    p.add_argument("--bridge-slice", default="all", help="bridge slice: a time slice or `all` (default)")
+    p.add_argument("--mode-flips", type=int, default=0, help="HMC: mode flips per trajectory (default 0)")
     p.add_argument("--h5file", default=None)
     p.add_argument("--symmetry", action=argparse.BooleanOptionalAction, default=True,
                    help="write <yml stem>_symmetry.h5 next to the yml (default)")
