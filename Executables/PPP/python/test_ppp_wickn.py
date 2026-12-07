@@ -278,6 +278,28 @@ def main():
     results["d <C(X) C(Y)>[phi] = <X Y>[-phi]"] = dev_c
     results["d C(C(O)) = (-1)^(number of fields) O"] = dev_cc
 
+    # e. the disconnected part: with no propagation between different times (F, B = 0 at tau >= 1) the correlator of
+    # neutral operators is its fully disconnected part, 1/n_src sum_s <O_i(s + tau)><O_j^+(s)> from one_point; the
+    # shift to the all-slice estimate vanishes when every slice is a source
+    n, Nt, m = 4, 6, 4
+    fk = Fock(lattice("chain", n), rng.normal(0.0, 0.7, (Nt, n)), 0.35)
+    V = random_window(n, m, rng)
+    ops = operator_sets(m)["2-field exciton singlet"] + operator_sets(m)["4-field 1TT"]
+    src = [0, 3]
+    F, B, E = wn.blocks_from_G(fk.G, V, src)
+    F[:, 1:], B[:, 1:] = 0, 0
+    C = wn.correlator(wn.Plan(ops, ops), F, B, E, src)
+    a, b = wn.one_point(ops, E)
+    tt = (np.array(src)[None, :] + np.arange(Nt)[:, None]) % Nt
+    D_src = np.einsum("iuk,jk->iju", a[:, tt], b[:, src]) / len(src)
+    results["e factorized correlator (no propagation) = source estimate from one_point, tau >= 1"] = \
+        rel(C[:, :, 1:], D_src[:, :, 1:])
+    D_all = np.einsum("iut,jt->iju", a[:, (np.arange(Nt)[:, None] + np.arange(Nt)[None, :]) % Nt], b) / Nt
+    results["e disconnected_shift = all-slice minus source estimate"] = \
+        rel(wn.disconnected_shift(a, b, src), D_all - D_src)
+    results["e disconnected_shift = 0 when every slice is a source"] = \
+        float(np.max(np.abs(wn.disconnected_shift(a, b, list(range(Nt))))) / np.max(np.abs(D_all)))
+
     width = max(len(k) for k in results)
     bad = 0
     for k, v in results.items():

@@ -389,9 +389,29 @@ def correlator(plan, F, B, E, sources, average=True, chunk=4096):
 
 def expectation(ops, E):
     """(<O_i(t)>, <O_i^+(t)>) averaged over all time slices t, from E[t] = V^+ G(t, t) V; shape (2, n)"""
+    return one_point(ops, E).mean(axis=-1)
+
+
+def disconnected_shift(a, b, sources):
+    """D_all - D_src, (n_i, n_j, Nt), of one configuration, from its one-point functions a[i, t] = <O_i(t)> and
+    b[j, t] = <O_j^+(t)> (one_point). correlator() contains the fully disconnected part <O_i(s + tau)><O_j^+(s)> averaged
+    over the source slices s (D_src); adding this shift replaces it by its average over all time slices t (D_all):
+    the same expectation (time translation), less noise. Only bosonic operators have one-point functions, so no wrap
+    sign enters. The connected part keeps its source average."""
+    Nt = a.shape[1]
+    tt = (np.arange(Nt)[:, None] + np.arange(Nt)[None, :]) % Nt          # [tau, t] -> t + tau
+    d_all = np.einsum("iut,jt->iju", a[:, tt], b) / Nt
+    src = np.asarray(sources)
+    ts = (np.arange(Nt)[:, None] + src[None, :]) % Nt                     # [tau, k] -> s_k + tau
+    d_src = np.einsum("iuk,jk->iju", a[:, ts], b[:, src]) / len(src)
+    return d_all - d_src
+
+
+def one_point(ops, E):
+    """(<O_i(t)>, <O_i^+(t)>) on every time slice t, from E[t] = V^+ G(t, t) V; shape (2, n, Nt)"""
     Nt, m, _ = E.shape
     I = np.eye(m)
-    res = np.zeros((2, len(ops)), complex)
+    res = np.zeros((2, len(ops), Nt), complex)
     for i, op in enumerate(ops):
         for row, o in enumerate((op.dagger(), op)):
             total = np.zeros(Nt, complex)
@@ -406,7 +426,7 @@ def expectation(ops, E):
                     if types.shape[0]:
                         val = val * batched_det(np.moveaxis(Z[types - 2, :, a, b], 2, 0))
                 total += val
-            res[row, i] = total.mean()
+            res[row, i] = total
     return res
 
 
