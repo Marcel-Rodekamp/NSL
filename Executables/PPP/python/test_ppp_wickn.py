@@ -352,6 +352,19 @@ def main():
                                 for j, Yj in enumerate(Ys):
                                     ref[i, x, j, k, iT, tau] = fk.corr3(Wi, X, Yj, s, tau, T)
             results[f"f {kind}{n} 3-point {name}"] = rel(C3, ref)
+        # the identity as the sink: <X(s + tau) O_j^+(s)>, the vacuum term of a vacuum-channel sink
+        ident = wn.Operator([(1.0, ())])
+        sources_ops = sets["2-field exciton singlet"][:2]
+        C2x = wn.correlator3(wn.Plan([ident], sources_ops), F, B, E, src, Ts, xs, consts, average=False)
+        Ys = [fk.op(o, V) for o in sources_ops]
+        ref = np.zeros_like(C2x)
+        for k, s in enumerate(src):
+            for iT, T in enumerate(Ts):
+                for tau in range(1, T):
+                    for x, X in enumerate(Xf):
+                        for j, Yj in enumerate(Ys):
+                            ref[0, x, j, k, iT, tau] = fk.corr(X, Yj, s, tau)
+        results[f"f {kind}{n} identity sink: <X(s + tau) O^+(s)>"] = rel(C2x, ref)
         try:
             wn.correlator3(wn.Plan(sinks, sources_ops), F, B, E, src, [1], xs)
             results[f"f {kind}{n} sink off the source slices is refused"] = 0.0 if len(src) == Nt else 1.0
