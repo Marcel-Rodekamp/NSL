@@ -34,10 +34,11 @@ the ones already kept (Gram-Schmidt of their normal-ordered coefficients, relati
 coefficients.
 
 Degenerate levels (e.g. perylene with uniform hopping: four orbitals at +-kappa) are first rotated into orbitals with
-definite parities, with C pairing the empty and occupied partners orbital by orbital (adapted_window); the channels are
-built there and the kept operators rewritten in the measured orbitals, so the output refers to the stored window as
-always. Labels then name adapted orbitals; the rotation is stored as `adapted_basis`. Without degenerate levels nothing
-changes.
+definite parities, with C pairing the empty and occupied partners orbital by orbital (adapted_window). The operators
+are built and stored in these orbitals: the set's window/eigenvectors is the adapted window Vw U, and `adapted_basis`
+holds U, with which ppp_reduce_wick.py rotates the measured propagator blocks (U^+ G U). Rewriting the operators in the
+measured orbitals instead would give each four-field operator up to d^4 terms and the Wick contractions up to d^8 times
+the work. Without degenerate levels nothing changes.
 
 --null-test adds, for every (q = 0, S = 0) parity class that has both C channels, a sector `null_<parities>` with
 the lowest C = - excitons and the lowest C = + triplet pairs: its off-diagonal block is zero on average when C is a
@@ -375,7 +376,7 @@ def write(path, channels, generators, Vw, U=None):
     with h5py.File(path, "a") as f:
         f.attrs["generators"] = np.array(generators or ["none"], dtype=h5py.string_dtype())
         if U is not None:
-            f["adapted_basis"] = U          # operator labels refer to the orbitals of Vw @ U (adapted_window)
+            f["adapted_basis"] = U          # window/eigenvectors = (measured window) @ U (adapted_window)
         for k, v in channels.items():
             g = f[f"sectors/{k}"]
             g.attrs["parities"], g.attrs["C"], g.attrs["vacuum"] = v["parities"], int(v["C"]), int(v["vacuum"])
@@ -430,9 +431,7 @@ def main(argv=None):
         channels.update(null_test_sectors(channels))
     if args.channels:
         channels = {k: v for k, v in channels.items() if k in args.channels}
-    if adapted:
-        channels = in_measured_basis(channels, U)
-    write(args.output, channels, gens, Vw, U if adapted else None)
+    write(args.output, channels, gens, Vw @ U if adapted else Vw, U if adapted else None)
     print(f"generators: {', '.join(gens) or 'none'}; window of {Vw.shape[1]} orbitals, eps = {np.round(eps, 4)}"
           + ("; degenerate levels symmetry-adapted (labels refer to the adapted orbitals)" if adapted else ""))
     for k, v in channels.items():

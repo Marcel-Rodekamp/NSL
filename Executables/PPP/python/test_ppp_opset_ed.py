@@ -177,8 +177,24 @@ def part_c_degenerate(results):
         Vw[:, idx] = Vw[:, idx] @ np.linalg.qr(rng.normal(size=(len(idx), len(idx))))[0]
     U = po.adapted_window(Vw, eps, pos, K, V)
     direct, _ = po.build_channels(Vw, eps, pos, K, V, nmax=200)
-    adapted, _ = po.build_channels(Vw @ U, eps, pos, K, V, nmax=200)
-    adapted = po.in_measured_basis(adapted, U)
+    raw, _ = po.build_channels(Vw @ U, eps, pos, K, V, nmax=200)
+    adapted = po.in_measured_basis(raw, U)
+    # the Wick engine on the adapted operators with blocks rotated by U (ppp_reduce_wick) = on the same operators
+    # rewritten in the measured orbitals with the measured blocks: random blocks, three channels, three operators each
+    Nt, src = 4, [0, 2]
+    F, B, E = (rng.normal(size=sh) + 1j * rng.normal(size=sh) for sh in ((2, Nt, 6, 6), (2, Nt, 6, 6), (Nt, 6, 6)))
+    rot_dev = 0.0
+    for k in [k for k in sorted(raw) if "2S4" in k][:1] + [k for k in sorted(raw) if raw[k]["vacuum"]][:1] + \
+            [k for k in sorted(raw) if k.startswith("q0_2S2")][:1]:
+        oa = [op for _, op, _ in raw[k]["items"][:3]]
+        om = [op for _, op, _ in adapted[k]["items"][:3]]
+        Fr, Br, Er = wn.rotate_blocks(U, F, B, E)
+        Ca = wn.correlator(wn.Plan(oa, oa), Fr, Br, Er, src)
+        Cm = wn.correlator(wn.Plan(om, om), F, B, E, src)
+        ea, em = wn.expectation(oa, Er), wn.expectation(om, E)
+        rot_dev = max(rot_dev, np.max(np.abs(Ca - Cm)) / np.max(np.abs(Cm)),
+                      np.max(np.abs(ea - em)) / max(np.max(np.abs(em)), 1.0))     # <O> = 0 outside the vacuum
+    results["c benzene: Wick engine, adapted operators on rotated blocks = measured-orbital operators"] = (rot_dev, TOL)
     same = sorted(direct) == sorted(adapted) and all(
         len(direct[k]["items"]) == len(adapted[k]["items"])
         and np.allclose(np.sort(direct[k]["energies"]), np.sort(adapted[k]["energies"])) for k in direct)

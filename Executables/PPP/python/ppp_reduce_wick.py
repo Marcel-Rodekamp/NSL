@@ -10,7 +10,9 @@ Input
       <name>/markovChain/<id>/propagator/eigenbasis/particle/invM[t,<s>], invM[<s>,t], invM[t,t]   (Nt, m, m)
   and the window in <name>/Meta/propagator/eigenbasis/eigenvectors. Only the particle species is read: in the
   charge basis the spin-down propagator equals it (ppp_wickn).
-  --ops: an operator set (ppp_wickn.save_operator_set): sectors of operators on the same window.
+  --ops: an operator set (ppp_wickn.save_operator_set): sectors of operators on the same window. A set written in
+  symmetry-adapted orbitals (adapted_basis U, from ppp_opset.py for windows with degenerate levels) gets the blocks
+  rotated to those orbitals, U^+ G U, before the contractions.
   --stage1: the stage-1 file of the same chain (ppp_reduce.py or measure_PPP); required for bridge-link or complex-
   action runs. Its per-configuration weights (ppp_analysis.config_weights: 1/Lambda, e^{-i Im S}) multiply every
   value before binning, exactly as in stages 1 and 2.
@@ -27,7 +29,7 @@ Output (plain h5py; b = bin of --bin consecutive configurations; bins of weight 
                                 n_configs, contact_terms = 1, wrap_sign = 1, ops_file, input_h5
   weights                       (b,) bin averages of the weight (1 without bridge link and phase)
   config/first_id               (b,) first configuration id of every bin
-  window/eigenvectors           (Nx, m)
+  window/eigenvectors           (Nx, m) the measured window; adapted_basis (m, m) if the set has one
   sectors/<name>/{labels, charge, twoS, twoM}
   sectors/<name>/correlator     (b, Nt, n, n) complex
   sectors/<name>/expectation    (b, 2, n) complex
@@ -83,6 +85,7 @@ def main(argv=None):
     if os.path.exists(out) and not args.overwrite:
         raise SystemExit(f"{out} exists (use --overwrite)")
     sectors, m, Vops = wn.load_operator_set(args.ops)
+    U = wn.load_adapted_basis(args.ops)            # operators in adapted orbitals: rotate the blocks (ppp_opset)
     plans = {s: wn.Plan(ops, ops) for s, (_, ops, _) in sectors.items()}
     for s, pl in plans.items():
         print(f"sector {s}: {pl.n_i} operators, {pl.n_term_pairs()} term pairs")
@@ -98,7 +101,7 @@ def main(argv=None):
         V = r1.read_tensor(fin[meta]) if meta in fin else None
         if V is not None and V.shape[1] != m:
             raise SystemExit(f"the window of {h5in} has {V.shape[1]} orbitals, the operator set {m}")
-        if V is not None and Vops is not None and not np.allclose(V, Vops, atol=1e-10):
+        if V is not None and Vops is not None and not np.allclose(V if U is None else V @ U, Vops, atol=1e-10):
             raise SystemExit("the operator set was built on another window than the measured one")
         bridge = f"{name}/Meta/bridge" in fin
         sources = r1.sources_of(chain[f"{ids[0]}/propagator/eigenbasis/particle"])
@@ -133,6 +136,8 @@ def main(argv=None):
         dfirst = fo.create_dataset("config/first_id", (nb,), np.int64)
         if V is not None:
             fo["window/eigenvectors"] = V
+        if U is not None:
+            fo["adapted_basis"] = U
         dsets = {}
         for s, (labels, ops, qn) in sectors.items():
             g = fo.create_group(f"sectors/{s}")
@@ -148,6 +153,8 @@ def main(argv=None):
             wsum = 0.0
             for i in ids[b * B:(b + 1) * B]:
                 F, Bk, E = blocks(chain[f"{i}/propagator/eigenbasis/particle"], sources, Nt)
+                if U is not None:
+                    F, Bk, E = wn.rotate_blocks(U, F, Bk, E)
                 w = 1.0 if w_cfg is None else w_cfg[i]
                 wsum = wsum + w
                 for s, (_, ops, _) in sectors.items():

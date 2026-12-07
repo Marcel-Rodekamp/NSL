@@ -414,6 +414,9 @@ def expectation(ops, E):
 # An operator set (input of ppp_reduce_wick.py) is an h5 file:
 #   attrs: version, m (window size)
 #   window/eigenvectors          (Nx, m), optional: checked against <name>/Meta/propagator/eigenbasis/eigenvectors
+#   adapted_basis                (m, m), optional (ppp_opset.adapted_window): the operators are written in the orbitals
+#                                (measured window) @ U, which window/eigenvectors then holds; ppp_reduce_wick.py
+#                                rotates the measured propagator blocks to them (U^+ G U)
 #   sectors/<name>/labels        (n,) operator labels; charge, twoS, twoM (n,) quantum numbers (twoS = -1: unknown)
 #   sectors/<name>/op<i>/coef    (T,) complex;  sectors/<name>/op<i>/fields  (T, L, 3) int (dag, spin, orbital)
 # The correlator matrix of a sector pairs every operator with every other; the operators of a sector should share
@@ -443,6 +446,19 @@ def save_operator_set(path, sectors, m, V=None):
                     raise ValueError(f"{name}/{i}: orbital index outside the window of {m}")
                 g[f"op{i}/coef"] = np.array([c for c, _ in op.terms], complex)
                 g[f"op{i}/fields"] = np.array([f_ for _, f_ in op.terms], np.int64).reshape(len(op.terms), lengths.pop(), 3)
+
+
+def load_adapted_basis(path):
+    """U of an operator set written in symmetry-adapted orbitals (see the file format above), or None"""
+    import h5py
+    with h5py.File(path, "r") as f:
+        return f["adapted_basis"][()] if "adapted_basis" in f else None
+
+
+def rotate_blocks(U, *blocks):
+    """U^+ X U on the last two (window) axes of each block: propagators in the orbitals (window) @ U"""
+    Uh = np.conj(U).T
+    return tuple(Uh @ X @ U for X in blocks)
 
 
 def load_operator_set(path):
