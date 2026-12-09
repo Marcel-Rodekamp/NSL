@@ -33,7 +33,7 @@ import ppp_analysis as pa  # noqa: E402
 from ppp_edcheck import sector_info  # noqa: E402
 
 
-def sector_spectrum(name, chains, info, binsize, delta, t0, td, window, max_rel_err, tails="warn"):
+def sector_spectrum(name, chains, info, binsize, delta, t0, td, window, max_rel_err, tails="warn", samples=False):
     vac = bool(info["vacuum"])
     bins = pa.wick_bins(chains, name, binsize, subtract_vacuum=vac)
     prof = pa.wick_tail_profile(chains, name) if tails != "off" else None
@@ -50,6 +50,8 @@ def sector_spectrum(name, chains, info, binsize, delta, t0, td, window, max_rel_
                E=st["E"].tolist(), dE=st["dE"].tolist(),
                windows=[[w[0] * delta, w[1] * delta] if w else None for w in st["windows"]],
                Eeff=st["Eeff"].tolist(), Eeff_err=st["Eeff_err"].tolist())
+    if samples:
+        res["E_jk"] = st["E_jk"].tolist()
     if prof is not None:
         res["tails"] = dict(taus=prof["taus"].tolist(), alpha=prof["alpha"].tolist(),
                             alpha_min_op=np.asarray(prof["alpha_min_op"]).tolist(), tau_tail=prof["tau_tail"],
@@ -87,6 +89,9 @@ def main(argv=None):
     p.add_argument("--tails", choices=["warn", "clip", "off"], default="warn",
                    help="heavy-tail check: mark (warn) or end (clip) fit windows beyond tau_tail, or skip it (off)")
     p.add_argument("--sectors", nargs="+", default=None)
+    p.add_argument("--samples", action="store_true",
+                   help="also write the jackknife samples E_jk (state, bin) per sector to the json; the bins are the same "
+                        "in every sector, so differences of energies (e.g. E(S1) - 2E(T1)) get correlated errors")
     p.add_argument("-o", "--output", help="report file (also <output>.json)")
     args = p.parse_args(argv)
 
@@ -97,10 +102,11 @@ def main(argv=None):
     chains = [pa.WickChain(w, discard=args.discard) for w in args.wick]
     delta = chains[0].delta
     nconf = sum(c.nbins * c.bin for c in chains)
-    binsize = args.binsize or max(chains[0].bin, (nconf // 200) // chains[0].bin * chains[0].bin)
+    binsize = args.binsize or pa.default_binsize(chains)
     t0, td = pa.tau_slice(args.t0, delta, "t0"), pa.tau_slice(args.td, delta, "td")
     window = pa.tau_window(args.window, delta)
-    results = [sector_spectrum(s, chains, info[s], binsize, delta, t0, td, window, args.max_rel_err, args.tails)
+    results = [sector_spectrum(s, chains, info[s], binsize, delta, t0, td, window, args.max_rel_err, args.tails,
+                               args.samples)
                for s in names]
     head = (f"# {yml['system']['name']}: beta = {yml['system']['beta']}, Nt = {yml['system']['Nt']}, delta = {delta:g};"
             f" {len(chains)} chains, {nconf} configurations, bins of {binsize}; GEVP t0 = {args.t0:g}, td = {args.td:g},"

@@ -126,6 +126,17 @@ def reweight(num, w):
     return n * r.mean(axis=0)[None] - (n - 1) * r
 
 
+def default_binsize(chains, target=200):
+    """bin size (configurations) for about `target` jackknife bins over a run's WickChains: bins never cross
+    chains, so the size divides the shortest chain into round(target / n_chains) bins (at least one), rounded
+    down to a multiple of the stored bin. A total-count rule (n_configs // target) can exceed half a chain and
+    leave most of every chain unused (V1 of the singlet-fission validation: 390 of 620 per chain)."""
+    b = chains[0].bin
+    per = max(1, round(target / len(chains)))
+    shortest = min(c.nbins for c in chains) * b
+    return max(b, shortest // per // b * b)
+
+
 def _binned_dataset(ds, binsize, start=0, t=None):
     """bin averages of an h5 dataset along axis 0 (from `start`); with t, only that index of axis 1 (time slice)"""
     nb = (ds.shape[0] - start) // binsize

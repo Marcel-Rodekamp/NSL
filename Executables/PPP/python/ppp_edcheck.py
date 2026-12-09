@@ -256,7 +256,7 @@ def main(argv=None):
     chains = [pa.WickChain(w, discard=args.discard) for w in args.wick]
     delta = chains[0].delta
     nconf = sum(c.nbins * c.bin for c in chains)
-    binsize = args.binsize or max(chains[0].bin, (nconf // 200) // chains[0].bin * chains[0].bin)
+    binsize = args.binsize or pa.default_binsize(chains)
     t0, td = pa.tau_slice(args.t0, delta, "t0"), pa.tau_slice(args.td, delta, "td")
     window = pa.tau_window(args.window, delta)
     results = [check_sector(s, chains, ref[s], info[s], binsize, delta, t0, td, window, args.max_rel_err, args.tails)
