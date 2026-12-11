@@ -12,12 +12,16 @@ weights from --stage1 or, for a bridge-link run on a complete window, from the e
   annihilates a at s + T.
 --T: source-sink separations in 1/kappa. The propagator from the sink to the insertion comes from the blocks of the
   source slice s + T, so every T must be a multiple of the source spacing (Number Time Sources dividing Nt).
-Insertions, given in the site basis and written on the orbitals of the set (window V, times adapted_basis U):
+Insertions, given in the site basis and written on the measured orbitals (window V, rotated so that the orbitals of
+the operator set come first: adapted_basis U, or ppp_wickn.embed_window for a set on part of the window):
   --dipole: the components of sum_i r_i (n_i - 1) whose positions spread (positions centred), named dipole_x, _y,
       _z, in the units of the yml positions (attrs length_unit_angstrom when the ensemble records it)
   --site-operator NAME=A.npy: X = sum_sigma sum_xy A[x, y] c^+_{x sigma} c_{y sigma} for an (Nx, Nx) matrix A
-  Both need a complete window (m = Nx). On a partial window the projection drops the terms that move an electron
-  across its edge, so the result would belong to another operator.
+  Both need a complete measured window (propagators on all Nx orbitals, eigenvalueIndices: all). On a partial window
+  the projection drops the terms that move an electron across its edge, so the result would belong to another
+  operator. The operator set may cover part of it (ppp_opset.py --window N): the sink and source operators then
+  live on its orbitals while X and the propagators run over all Nx. --project-insertion projects X onto the
+  operator window instead (for comparison only: that is the truncated operator).
 
 Per configuration (ppp_wickn.correlator3, checked against exact Fock-space traces in test_ppp_wickn.py f):
   correlator[i, x, j, iT, tau] = 1/n_src sum_s <O_i(s + T) X_x(s + tau) O_j^+(s)>, 0 < tau < T (zero elsewhere), the
@@ -28,9 +32,11 @@ Per configuration (ppp_wickn.correlator3, checked against exact Fock-space trace
 
 Output (h5py; bins of --bin consecutive configurations, every value times the weight, as in the Wick files):
   attrs: stage = "three", VERSION, name, Nt, Nx, beta, delta, mu, sources, m, bin, n_bins, n_configs, sink, source,
-         T (slices), T_kappa, ops_file, input_h5, weights_from, input_yml_text, created (length_unit_angstrom)
+         T (slices), T_kappa, ops_file, input_h5, weights_from, input_yml_text, measured_m, insertion, created
+         (length_unit_angstrom)
   weights (b,), config/first_id (b,)
-  insertions/names, insertions/site (n_x, Nx, Nx), insertions/window (n_x, m, m), insertions/const (n_x,)
+  insertions/names, insertions/site (n_x, Nx, Nx), insertions/window (n_x, Nx, Nx; measured orbitals, the set's m
+         first), insertions/const (n_x,)
   sink/labels, source/labels
   correlator (b, n_i, n_x, n_j, nT, Tmax + 1), insertion_source (b, n_x, n_j, nT, Tmax + 1)
   sink_expectation (b, n_i), source_expectation (b, n_j), insertion_expectation (b, n_x)
@@ -95,6 +101,8 @@ def main(argv=None):
     p.add_argument("--bin", type=int, default=1)
     p.add_argument("--max-configs", type=int, default=0)
     p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--project-insertion", action="store_true",
+                   help="project X onto the orbitals of the operator set (comparison only; see above)")
     args = p.parse_args(argv)
 
     with open(args.yml) as fh:
@@ -134,14 +142,11 @@ def main(argv=None):
         if args.max_configs:
             ids = ids[:args.max_configs]
         V = r1.read_tensor(fin[f"{name}/Meta/propagator/eigenbasis/eigenvectors"])
-        if V.shape != (Nx, m):
-            raise SystemExit(f"the window of {h5in} is {V.shape}, the operator set has {m} orbitals")
-        W = V if U is None else V @ U
-        if Vops is not None and not np.allclose(W, Vops, atol=1e-10):
-            raise SystemExit("the operator set was built on another window than the measured one")
-        if m != Nx:
-            raise SystemExit(f"the window has {m} of {Nx} orbitals: a one-body insertion needs the complete window "
-                             "(measure the propagators with eigenvalueIndices: all)")
+        if V.shape != (Nx, Nx):
+            raise SystemExit(f"the measured window of {h5in} has {V.shape[1]} of {Nx} orbitals: a one-body insertion "
+                             "needs all of them (measure the propagators with eigenvalueIndices: all)")
+        R = rw.operator_rotation(V, U, Vops, m)
+        W = V if R is None else V @ R                      # measured orbitals, the set's m first
         wfrom, bridge_set = rw.weight_source(args, yml, fin, name, V)
         sources = r1.sources_of(chain[f"{ids[0]}/propagator/eigenbasis/particle"])
         lu = f"{name}/Meta/PPP/lengthUnit"
@@ -151,6 +156,8 @@ def main(argv=None):
     pos = np.array(sysyml["positions"], float)
     ins = site_insertions(pos, args.dipole, args.site_operator, Nx)
     xs = [np.conj(W).T @ A @ W for _, A, _ in ins]
+    if args.project_insertion:
+        xs = [np.pad(X[:m, :m], ((0, Nx - m), (0, Nx - m))) for X in xs]
     consts = [c for _, _, c in ins]
     print("insertions: " + ", ".join(n for n, _, _ in ins) + f"; T = {Ts} slices; sources {sources}")
 
@@ -175,13 +182,14 @@ def main(argv=None):
                       mu=float(sysyml.get("mu", 0.0)), sources=np.array(sources), m=m, bin=B, n_bins=nb,
                       n_configs=nb * B, sink=args.sink, source=args.source, T=np.array(Ts),
                       T_kappa=np.array(Ts) * delta, ops_file=os.path.abspath(args.ops), input_h5=os.path.abspath(h5in),
-                      weights_from=wfrom, input_yml_text=yml_text,
+                      weights_from=wfrom, input_yml_text=yml_text, measured_m=Nx,
+                      insertion=("projected onto the operator window" if args.project_insertion else "all orbitals"),
                       created=datetime.datetime.now().isoformat(timespec="seconds")))
         if length_unit is not None:
             a["length_unit_angstrom"] = length_unit
         fo["insertions/names"] = np.array([n for n, _, _ in ins], dtype=h5py.string_dtype())
         fo["insertions/site"] = np.array([A for _, A, _ in ins])
-        fo["insertions/window"] = np.array(xs)
+        fo["insertions/window"] = np.array(xs)            # on the measured orbitals V @ R (the set's m first)
         fo["insertions/const"] = np.array(consts)
         fo["sink/labels"] = np.array(sink_labels, dtype=h5py.string_dtype())
         fo["source/labels"] = np.array(src_labels, dtype=h5py.string_dtype())
@@ -203,13 +211,14 @@ def main(argv=None):
                     w = rw.window_bridge_weight(E, V, *bridge_set)
                 else:
                     w = 1.0 if w_cfg is None else w_cfg[i]
-                if U is not None:
-                    F, Bk, E = wn.rotate_blocks(U, F, Bk, E)
+                if R is not None:
+                    F, Bk, E = wn.rotate_blocks(R, F, Bk, E)
                 wsum = wsum + w
                 acc["C3"] = acc["C3"] + w * wn.correlator3(plan, F, Bk, E, sources, Ts, xs, consts)
                 acc["XO"] = acc["XO"] + w * wn.correlator3(plan_vac, F, Bk, E, sources, Ts, xs, consts)[0]
-                acc["oi"] = acc["oi"] + w * wn.one_point(sink_ops, E)[0].mean(axis=-1)
-                acc["oj"] = acc["oj"] + w * wn.one_point(src_ops, E)[1].mean(axis=-1)
+                Em = E[:, :m, :m]
+                acc["oi"] = acc["oi"] + w * wn.one_point(sink_ops, Em)[0].mean(axis=-1)
+                acc["oj"] = acc["oj"] + w * wn.one_point(src_ops, Em)[1].mean(axis=-1)
                 acc["ox"] = acc["ox"] + w * insertion_expectation(xs, consts, E)
             d["weights"][b] = wsum / B
             d["first"][b] = ids[b * B]

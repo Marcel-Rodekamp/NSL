@@ -371,6 +371,43 @@ def main():
         except ValueError:
             results[f"f {kind}{n} sink off the source slices is refused"] = 0.0 if len(src) < Nt else 1.0
 
+    # g. operators on part of the measured window (ppp_wickn.embed_window): blocks measured on all n orbitals, rotated
+    # so that the m operator orbitals come first; sinks and sources on those, the insertion X on all n orbitals
+    n, Nt, m, src, Ts = 5, 6, 3, [0, 2, 4], [2, 4]
+    phi = rng.normal(0.0, 0.7, (Nt, n)) + 1j * rng.normal(0.0, 0.2, (Nt, n))
+    fk = Fock(lattice("chain", n), phi, 0.35)
+    Vall = random_window(n, n, rng)
+    Qs, _ = np.linalg.qr(rng.normal(size=(m, m)) + 1j * rng.normal(size=(m, m)))
+    W = Vall[:, [3, 0, 2]] @ Qs                                     # operator window inside the measured one
+    Q = wn.embed_window(Vall, W)
+    results["g embed_window: unitary, V Q[:, :m] = W"] = max(rel(np.conj(Q).T @ Q, np.eye(n)), rel(Vall @ Q[:, :m], W))
+    F, B, E = wn.rotate_blocks(Q, *wn.blocks_from_G(fk.G, Vall, src))
+    Fw, Bw, Ew = wn.blocks_from_G(fk.G, W, src)
+    results["g rotated blocks cut to m = blocks on the operator window"] = \
+        max(rel(F[..., :m, :m], Fw), rel(B[..., :m, :m], Bw), rel(E[..., :m, :m], Ew))
+    A = rng.normal(size=(n, n)) + 1j * rng.normal(size=(n, n))                 # site basis
+    Xsite = fk.op(wn.Operator([(A[x, y], ((1, s, x), (0, s, y))) for x in range(n) for y in range(n)
+                               for s in (0, 1)]), np.eye(n)) + 0.4 * fk.I
+    Wfull = Vall @ Q
+    xs = [np.conj(Wfull).T @ A @ Wfull]
+    sets = operator_sets(m)
+    sinks, sources_ops = sets["4-field 1TT"] + sets["2-field exciton singlet"][:1], sets["2-field exciton singlet"][:2]
+    C3 = wn.correlator3(wn.Plan(sinks, sources_ops), F, B, E, src, Ts, xs, [0.4], average=False)
+    ref = np.zeros_like(C3)
+    Ws = [fk.op(o.dagger(), W) for o in sinks]
+    Ys = [fk.op(o, W) for o in sources_ops]
+    for k, s in enumerate(src):
+        for iT, T in enumerate(Ts):
+            for tau in range(1, T):
+                for i, Wi in enumerate(Ws):
+                    for j, Yj in enumerate(Ys):
+                        ref[i, 0, j, k, iT, tau] = fk.corr3(Wi, Xsite, Yj, s, tau, T)
+    results["g 3-point, operators on 3 of 5 orbitals, X on all 5"] = rel(C3, ref)
+    xs_cut = [np.pad(xs[0][:m, :m], ((0, n - m), (0, n - m)))]
+    C3w = wn.correlator3(wn.Plan(sinks, sources_ops), F, B, E, src, Ts, xs_cut, [0.4], average=False)
+    results["g (X projected onto the operator window differs: 1 - relative difference)"] = \
+        max(0.0, 1.0 - rel(C3w, ref) / 1e-3)
+
     width = max(len(k) for k in results)
     bad = 0
     for k, v in results.items():

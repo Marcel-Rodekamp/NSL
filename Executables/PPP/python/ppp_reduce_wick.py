@@ -12,7 +12,9 @@ Input
   charge basis the spin-down propagator equals it (ppp_wickn).
   --ops: an operator set (ppp_wickn.save_operator_set): sectors of operators on the same window. A set written in
   symmetry-adapted orbitals (adapted_basis U, from ppp_opset.py for windows with degenerate levels) gets the blocks
-  rotated to those orbitals, U^+ G U, before the contractions.
+  rotated to those orbitals, U^+ G U, before the contractions. A set built on part of the measured window
+  (ppp_opset.py --window N) gets the blocks rotated by ppp_wickn.embed_window, so that its orbitals come first, and
+  cut to them.
   --stage1: the stage-1 file of the same chain (ppp_reduce.py or measure_PPP); required for complex-action runs and
   for bridge-link runs on a partial window. Its per-configuration weights (ppp_analysis.config_weights: 1/Lambda,
   e^{-i Im S}) multiply every value before binning, exactly as in stages 1 and 2. Without it, a bridge-link run on a
@@ -86,6 +88,24 @@ def window_bridge_weight(E, V, theta, slc):
     return 1.0 / lam
 
 
+def operator_rotation(V, U, Vops, m):
+    """the rotation R of the measured blocks (wn.rotate_blocks; None: none) that puts the m orbitals of the operator
+    set first: the adapted basis U on the same window, ppp_wickn.embed_window on a larger measured window"""
+    if V is None:
+        return U
+    if V.shape[1] == m:
+        if Vops is not None and not np.allclose(V if U is None else V @ U, Vops, atol=1e-10):
+            raise SystemExit("the operator set was built on another window than the measured one")
+        return U
+    if Vops is None or V.shape[1] < m:
+        raise SystemExit(f"the measured window has {V.shape[1]} orbitals, the operator set {m}"
+                         + ("" if Vops is not None else " and no window vectors"))
+    try:
+        return wn.embed_window(V, Vops)
+    except ValueError as e:
+        raise SystemExit(f"operator set on part of the measured window: {e}")
+
+
 def weight_source(args, yml, fin, name, V):
     """how the per-configuration weights are obtained: ("stage1", None), ("window", (theta, slice)) or ("none", None);
     raises SystemExit when neither works"""
@@ -155,10 +175,7 @@ def main(argv=None):
             ids = ids[:args.max_configs]
         meta = f"{name}/Meta/propagator/eigenbasis/eigenvectors"
         V = r1.read_tensor(fin[meta]) if meta in fin else None
-        if V is not None and V.shape[1] != m:
-            raise SystemExit(f"the window of {h5in} has {V.shape[1]} orbitals, the operator set {m}")
-        if V is not None and Vops is not None and not np.allclose(V if U is None else V @ U, Vops, atol=1e-10):
-            raise SystemExit("the operator set was built on another window than the measured one")
+        R = operator_rotation(V, U, Vops, m)
         wfrom, bridge_set = weight_source(args, yml, fin, name, V)
         sources = r1.sources_of(chain[f"{ids[0]}/propagator/eigenbasis/particle"])
 
@@ -191,7 +208,10 @@ def main(argv=None):
         dfirst = fo.create_dataset("config/first_id", (nb,), np.int64)
         if V is not None:
             fo["window/eigenvectors"] = V
-        if U is not None:
+        if V is not None and V.shape[1] > m:
+            a["measured_m"] = V.shape[1]
+            fo["operator_window"] = Vops               # the set's orbitals (= V @ R[:, :m])
+        elif U is not None:
             fo["adapted_basis"] = U
         dsets = {}
         for s, (labels, ops, qn) in sectors.items():
@@ -214,8 +234,10 @@ def main(argv=None):
                     w = window_bridge_weight(E, V, *bridge_set)
                 else:
                     w = 1.0 if w_cfg is None else w_cfg[i]
-                if U is not None:
-                    F, Bk, E = wn.rotate_blocks(U, F, Bk, E)
+                if R is not None:
+                    F, Bk, E = wn.rotate_blocks(R, F, Bk, E)
+                if F.shape[-1] > m:                                          # only the set's orbitals are needed
+                    F, Bk, E = F[..., :m, :m], Bk[..., :m, :m], E[..., :m, :m]
                 wsum = wsum + w
                 for s, (_, ops, _) in sectors.items():
                     C = wn.correlator(plans[s], F, Bk, E, sources)          # (n, n, Nt)

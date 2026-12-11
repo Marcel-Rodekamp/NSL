@@ -14,6 +14,10 @@
      polyene (C2h: one generator on the sites), an eclipsed pi-dimer (two) and perylene (D2h: two in the plane);
      with degenerate levels (benzene), building on the symmetry-adapted window (adapted_window) gives the same
      channels and spans as building on the measured one, and nothing is rotated without degenerate levels
+  d. three_point_ground (exact <O_i W^(T-tau) X W^tau O_j^+> from the ground state) against brute-force traces of W
+     at large beta (thermal terms ~1e-12): two-point matrices, one-point functions, three-point functions and the
+     identity-sink term, operators on a partial complex window, X a complex site-basis one-body operator plus a
+     constant
 """
 
 import os
@@ -226,8 +230,61 @@ def part_c_degenerate(results):
     results["c benzene: C eigenvalues of the adapted operators"] = (dev_c, TOL)
 
 
+def part_d(results):
+    rng = np.random.default_rng(11)
+    K, V = chain_model()
+    n, m, beta, Nt, Ts, n_two = len(K), 3, 40.0, 80, [2, 5], 6
+    Vw = tw.random_window(n, m, rng)
+    sets = tw.operator_sets(m)
+    sinks = sets["4-field 1TT"] + sets["2-field exciton singlet"][:1]
+    sources = sets["2-field exciton singlet"] + sets["2-field exciton triplet M=0"][:1]
+    A = rng.normal(size=(n, n)) + 1j * rng.normal(size=(n, n))
+    xop = tw.wn.Operator([(A[x, y], ((1, s_, x), (0, s_, y))) for x in range(n) for y in range(n) for s_ in (0, 1)])
+    const = 0.3 - 0.2j
+    model = ppp_ed.PPP(K, V, beta, Nt)
+    ex = ppp_ed.three_point_ground(model, ppp_ed.WindowFock(model, Vw), sinks, sources,
+                                   ppp_ed.WindowFock(model, np.eye(n)), [xop], [const], Ts, n_two)
+    _, _, fk = brute_force(K, V, 1.0, 1, sinks[:1], Vw)
+    nup = [fk.cd[x] @ fk.c[x] for x in range(n)]
+    ndn = [fk.cd[n + x] @ fk.c[n + x] for x in range(n)]
+    q = [nup[x] + ndn[x] - fk.I for x in range(n)]
+    HV = 0.5 * sum(V[x, y] * q[x] @ q[y] for x in range(n) for y in range(n))
+    Kh = sum(K[x, y] * (fk.cd[x] @ fk.c[y] + fk.cd[n + x] @ fk.c[n + y]) for x in range(n) for y in range(n)
+             if K[x, y] != 0)
+    d = beta / Nt
+    W = sla.expm(d * Kh) @ sla.expm(-d * HV)
+    Wp = {t: np.linalg.matrix_power(W, t) for t in set(range(Nt + 1))}
+    Z = np.trace(Wp[Nt])
+    tr = lambda *Ms: np.trace(np.linalg.multi_dot(Ms)) / Z
+    X = fk.op(xop, np.eye(n)) + const * fk.I
+    dev = {}
+    for key, ops in (("sink", sinks), ("source", sources)):
+        Os = [fk.op(o.dagger(), Vw) for o in ops]
+        Ys = [fk.op(o, Vw) for o in ops]
+        C2 = np.array([[[tr(Wp[Nt - t], Oi, Wp[t], Yk) for k, Yk in enumerate(Ys)] for Oi in Os] for t in range(n_two)])
+        e1 = np.array([[tr(Wp[Nt], Oi) for Oi in Os], [tr(Wp[Nt], Yk) for Yk in Ys]])
+        dev["two-point"] = max(dev.get("two-point", 0.0), float(np.max(np.abs(C2 - ex[f"c2_{key}"])) / np.max(np.abs(C2))))
+        dev["one-point"] = max(dev.get("one-point", 0.0), float(np.max(np.abs(e1 - ex[f"ex_{key}"]))))
+    Os = [fk.op(o.dagger(), Vw) for o in sinks]
+    Ys = [fk.op(o, Vw) for o in sources]
+    C3 = np.zeros_like(ex["c3"])
+    XO = np.zeros_like(ex["xo"])
+    for iT, T in enumerate(Ts):
+        for tau in range(1, T):
+            for j, Yj in enumerate(Ys):
+                XO[0, j, iT, tau] = tr(Wp[Nt - tau], X, Wp[tau], Yj)
+                for i, Oi in enumerate(Os):
+                    C3[i, 0, j, iT, tau] = tr(Wp[Nt - T], Oi, Wp[T - tau], X, Wp[tau], Yj)
+    dev["three-point"] = float(np.max(np.abs(C3 - ex["c3"])) / np.max(np.abs(C3)))
+    dev["identity sink <X W^tau O^+>"] = float(np.max(np.abs(XO - ex["xo"])) / np.max(np.abs(XO)))
+    dev["<X>"] = float(abs(tr(Wp[Nt], X) - ex["ox"][0]))
+    for k, v in dev.items():
+        results[f"d three_point_ground, beta={beta:g} Nt={Nt}: {k}"] = (v, 1e-9)
+
+
 def main():
     results = {}
+    part_d(results)
     part_b(results)
     part_c(results)
     part_a(results)

@@ -393,6 +393,20 @@ def lattice_of(yml):
     return K, V, np.array(sysyml["positions"], float)
 
 
+def sub_window(Vw, eps, N, deg_tol=1e-8):
+    """the N highest occupied (eps < 0) and N lowest empty (eps > 0) levels of the window, in their measured order;
+    refuses a cut through a degenerate level"""
+    occ, emp = np.nonzero(eps < 0)[0], np.nonzero(eps > 0)[0]
+    if N < 1 or N > min(len(occ), len(emp)):
+        raise SystemExit(f"--window {N}: the measured window has {len(occ)} occupied and {len(emp)} empty levels")
+    occ, emp = occ[np.argsort(-eps[occ])], emp[np.argsort(eps[emp])]
+    for side in (occ, emp):
+        if len(side) > N and abs(eps[side[N - 1]] - eps[side[N]]) < deg_tol:
+            raise SystemExit(f"--window {N} cuts through the degenerate level eps = {eps[side[N]]:.6f}")
+    keep = np.sort(np.concatenate([occ[:N], emp[:N]]))
+    return Vw[:, keep], eps[keep]
+
+
 def measured_window(h5, name):
     with h5py.File(h5, "r") as f:
         g = f[f"{name}/Meta/propagator/eigenbasis"]
@@ -411,6 +425,10 @@ def main(argv=None):
     p.add_argument("--emax", type=float, default=None, help="largest non-interacting energy of a candidate")
     p.add_argument("--channels", nargs="+", default=None, help="keep only these channel names")
     p.add_argument("--null-test", action="store_true")
+    p.add_argument("--window", type=int, default=None, metavar="N",
+                   help="build the operators on the N highest occupied and N lowest empty levels (eps < 0, eps > 0) "
+                        "of the measured window only; the propagators stay on the whole measured window "
+                        "(ppp_wickn.embed_window), so one-body insertions can still act on every orbital")
     args = p.parse_args(argv)
 
     with open(args.yml) as fh:
@@ -421,6 +439,8 @@ def main(argv=None):
     Vw = measured_window(args.h5 or yml["fileIO"]["h5file"], yml["system"]["name"])
     lam = np.real(np.einsum("xa,xy,ya->a", np.conj(Vw), K, Vw))
     eps = -(lam + float(yml["system"].get("mu", 0.0)))
+    if args.window is not None:
+        Vw, eps = sub_window(Vw, eps, args.window)
     U = adapted_window(Vw, eps, pos, K, V)
     adapted = not np.array_equal(U, np.eye(len(U)))
     channels, gens = build_channels(Vw @ U if adapted else Vw, eps, pos, K, V, args.families, args.spins, args.nmax,

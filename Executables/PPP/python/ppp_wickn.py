@@ -585,6 +585,22 @@ def rotate_blocks(U, *blocks):
     return tuple(Uh @ X @ U for X in blocks)
 
 
+def embed_window(V, W, tol=1e-8):
+    """Q (m x m, unitary) with V @ Q[:, :mw] = W, for an operator window W (Nx, mw) inside the measured window
+    V (Nx, m): rotate_blocks(Q, ...) turns the measured blocks into blocks on the orbitals V @ Q, whose first mw are
+    the operator window, so operators written on W index into them unchanged; the other m - mw orbitals span the
+    rest of the measured window (one-body insertions need them: see ppp_reduce_three.py)."""
+    V, W = np.asarray(V), np.asarray(W)
+    P = np.conj(V).T @ W                                                   # (m, mw)
+    if np.max(np.abs(V @ P - W)) > tol:
+        raise ValueError("the operator window is not inside the measured window")
+    if np.max(np.abs(np.conj(P).T @ P - np.eye(W.shape[1]))) > tol:
+        raise ValueError("the operator window is not orthonormal")
+    q, _ = np.linalg.qr(P, mode="complete")                              # q[:, mw:] spans the complement of P
+    Q = np.concatenate([P, q[:, W.shape[1]:]], axis=1)
+    return Q
+
+
 def load_operator_set(path):
     """{name: (labels, [Operator], dict(charge, twoS, twoM))}, m, V (or None)"""
     import h5py

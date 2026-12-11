@@ -582,6 +582,105 @@ def multifermion_correlators(spec, fock, ops, spectrum_states=12):
     return C / spec.Z, ex / spec.Z, levels or []
 
 
+def three_point_ground(model, fock, sink_ops, source_ops, xfock, xops, xconsts, Ts, n_two, sector=None):
+    """Exact lattice correlators of neutral, S_z = 0 operators from the ground state of the transfer matrix W:
+
+        C2[tau, i, k] = <L0| O_i W^tau O_k^+ |R0> / lambda0^tau          (sink and source sector, 0 <= tau < n_two)
+        C3[i, x, j, iT, tau] = <L0| O_i W^(T - tau) X_x W^tau O_j^+ |R0> / lambda0^T   (0 < tau < T; zero elsewhere)
+        XO[x, j, iT, tau] = <L0| X_x W^tau O_j^+ |R0> / lambda0^tau      (the vacuum term of a vacuum-channel sink)
+        ex[0, i] = <L0|O_i|R0>, ex[1, i] = <L0|O_i^+|R0>, ox[x] = <L0|X_x|R0>
+
+    with the conventions of multifermion_correlators (fields at time t stand left of W^t; W = e^{delta K} e^{-delta H_V},
+    left and right eigenvectors L0 = Dh q0, R0 = q0 / Dh of the symmetrized S = Dh (E x E) Dh, <L0|R0> = 1). This is
+    the beta -> infinity limit of the periodic correlators: thermal and wrap-around terms are dropped, relative size
+    ~exp(-gap (beta - T)). sink_ops, source_ops: ppp_wickn Operators in source form on the orbitals of `fock`
+    (WindowFock); the sink operator is O_i = sink_ops[i]^+. xops: one-body Operators on the orbitals of `xfock` with
+    constants xconsts. Ts: separations in slices. sector: the ground-state sector (default: half filling, checked
+    against the neighbouring sectors)."""
+    n = model.n
+    s0 = tuple(sector) if sector is not None else (n // 2, n // 2)
+    for op in list(sink_ops) + list(source_ops) + list(xops):
+        if _shift(op) != (0, 0):
+            raise ValueError("three_point_ground needs neutral S_z = 0 operators")
+    g = _lowlying_sector(model, *s0, nev=1)
+    ll0 = float(g["loglam"][0])
+    for s in ((s0[0] + 1, s0[1]), (s0[0] - 1, s0[1]), (s0[0] + 1, s0[1] - 1), (s0[0] - 1, s0[1] + 1)):
+        if 0 <= min(s) and max(s) <= n and model.log_lambda_bound(*s) > ll0:
+            if _lowlying_sector(model, *s, nev=1)["loglam"][0] > ll0 - 1e-12:
+                raise ValueError(f"sector {s} lies above {s0}: not the ground-state sector")
+    a, b = s0
+    da, db = model.space.dim(a), model.space.dim(b)
+    lam0 = math.exp(ll0)
+    Dh = g["Dh"]
+    D = Dh * Dh
+    q0 = g["Q"][:, 0].reshape(da, db)
+    L0, R0 = Dh * q0, q0 / Dh
+    Ea, Eb = model.Esec[a], model.Esec[b]
+    Wr = lambda v: Ea @ (D * v) @ Eb.T / lam0                 # W v
+    Wl = lambda r: D * (Ea.T @ r @ Eb) / lam0                 # W^T r: rows r^T W
+    dot = lambda r, v: np.sum(r * v)
+
+    def fac(fk, op):
+        tgt, f = fk.factors(op, s0)
+        if f and tgt != s0:
+            raise ValueError("operator leaves the ground-state sector")
+        return f
+
+    def right(f, v):
+        return WindowFock.apply(f, v) if f else np.zeros_like(v)
+
+    def left(f, r):
+        return WindowFock.apply_left(f, r) if f else np.zeros_like(r)
+
+    Ts = [int(T) for T in Ts]
+    Tmax = max(Ts)
+    out = {}
+    for key, ops in (("sink", sink_ops), ("source", source_ops)):
+        lf = [left(fac(fock, o.dagger()), L0) for o in ops]          # <L0| O_i
+        C2 = np.zeros((n_two, len(ops), len(ops)), complex)
+        ex = np.zeros((2, len(ops)), complex)
+        for k, o in enumerate(ops):
+            v = right(fac(fock, o), R0)                                # O_k^+ |R0>
+            ex[1, k] = dot(L0, v)
+            for t in range(n_two):
+                C2[t, :, k] = [dot(r, v) for r in lf]
+                v = Wr(v)
+        ex[0] = [dot(r, R0) for r in lf]
+        out[f"c2_{key}"], out[f"ex_{key}"] = C2, ex
+    xf = [fac(xfock, x) for x in xops]
+    xl = [left(f, L0) + c * L0 for f, c in zip(xf, xconsts)]          # <L0| X_x
+    out["ox"] = np.array([dot(r, R0) for r in xl])
+    rv = []                                                            # W^u O_j^+ |R0>, u <= Tmax
+    for o in source_ops:
+        v, row = right(fac(fock, o), R0), []
+        for u in range(Tmax + 1):
+            row.append(v)
+            v = Wr(v)
+        rv.append(row)
+    lv = []                                                            # <L0| O_i W^u, u <= Tmax
+    for o in sink_ops:
+        r, row = left(fac(fock, o.dagger()), L0), []
+        for u in range(Tmax + 1):
+            row.append(r)
+            r = Wl(r)
+        lv.append(row)
+    ni, nj, nx = len(sink_ops), len(source_ops), len(xops)
+    C3 = np.zeros((ni, nx, nj, len(Ts), Tmax + 1), complex)
+    XO = np.zeros((nx, nj, len(Ts), Tmax + 1), complex)
+    for x, (f, c) in enumerate(zip(xf, xconsts)):
+        for j in range(nj):
+            for tau in range(1, Tmax):
+                Xv = right(f, rv[j][tau]) + c * rv[j][tau]
+                xo = dot(xl[x], rv[j][tau])
+                for iT, T in enumerate(Ts):
+                    if tau < T:
+                        XO[x, j, iT, tau] = xo
+                        for i in range(ni):
+                            C3[i, x, j, iT, tau] = dot(lv[i][T - tau], Xv)
+    out.update(c3=C3, xo=XO, log_lambda0=ll0, sector=s0)
+    return out
+
+
 # =============================================================================
 # Fixed-field check of the operator mapping against an explicit fermion matrix
 # =============================================================================
