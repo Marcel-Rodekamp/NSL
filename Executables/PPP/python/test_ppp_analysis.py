@@ -102,8 +102,36 @@ def main(argv):
     st = pa.tail_stats(np.r_[rng.normal(size=999), 1e3])
     check(res, "tail_stats: largest deviation found", abs(st["argmax"] - 999), 0.5)
 
-    # binned h5 reads of one time slice = time slice of the binned read
+    # tail profile of Wick files: light tails (Student t, nu = 6) up to tau = 1, heavy (nu = 1.2) beyond -> tau_tail 1
     import h5py
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        Ntw, nw, nconf = 16, 3, 20000
+        rng_t = np.random.default_rng(7)                    # its own stream: the later tests keep their data
+        paths = []
+        for k in range(2):
+            path = os.path.join(tmp, f"r_c0{k}.h5")
+            C = np.zeros((nconf, Ntw, nw, nw), complex)
+            for t in range(Ntw):
+                nu = 6.0 if t <= 4 else 1.2
+                C[:, t, np.arange(nw), np.arange(nw)] = 1.0 + rng_t.standard_t(nu, (nconf, nw))
+            with h5py.File(path, "w") as f:
+                f.attrs.update(dict(stage="wick", Nt=Ntw, delta=0.25, bin=1, sources=[0], m=2))
+                f["config/first_id"], f["weights"] = np.arange(nconf), np.ones(nconf)
+                g = f.create_group("sectors/s")
+                g["labels"] = np.array([b"a", b"b", b"c"])
+                g["charge"], g["twoS"], g["twoM"] = 0, 0, 0
+                g["correlator"], g["expectation"] = C, np.zeros((nconf, 2, nw), complex)
+            paths.append(path)
+        prof = pa.wick_tail_profile([pa.WickChain(p) for p in paths], "s")
+        check(res, "wick_tail_profile: grid up to beta/2", np.abs(prof["taus"] - [0.5, 1.0, 1.5, 2.0]).max(), 1e-12)
+        check(res, "wick_tail_profile: alpha ~ 6 below, ~ 1.2 beyond tau = 1",
+              abs(prof["alpha"][1] / 6 - 1) + abs(prof["alpha"][3] / 1.2 - 1), 0.4)
+        check(res, "wick_tail_profile: tau_tail = 1", abs(prof["tau_tail"] - 1.0) + abs(prof["t_tail"] - 4), 1e-12)
+        check(res, "clip_window: ends at t_tail, None if < 3 slices",
+              float(pa.clip_window((2, 12), 8) != (2, 8)) + float(pa.clip_window((7, 12), 8) is not None), 0.5)
+
+    # binned h5 reads of one time slice = time slice of the binned read
     with h5py.File("tail_test.h5", "w", driver="core", backing_store=False) as f:
         ds = f.create_dataset("x", data=rng.normal(size=(23, 7, 3, 3)) + 1j * rng.normal(size=(23, 7, 3, 3)))
         check(res, "binned read of one time slice", np.abs(pa._binned_dataset(ds, 4, 2, t=5)

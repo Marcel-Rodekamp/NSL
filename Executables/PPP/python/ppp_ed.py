@@ -408,6 +408,200 @@ def _chunks(n, size):
 
 
 # =============================================================================
+# Multi-fermion correlators of ppp_wickn operators (dense sectors, fixed Nt)
+# =============================================================================
+#
+#   C_ij(tau) = Tr[ W^(Nt-tau) O_i W^tau O_j^+ ] / Tr W^Nt ,   tau = 0..Nt-1,
+#
+# for operators O_j^+ (source form, ppp_wickn.Operator) on a window of orbitals V (Nx, m): the ensemble average of
+# ppp_wickn.correlator, so HMC and ED agree within statistical errors (no Trotter error). In the eigenbasis of the
+# symmetrized transfer matrix S = Dh E Dh = Q Lambda Q^T of each (N_up, N_dn) sector (W = Dh^-1 S Dh),
+#   C_ij(tau) Z = sum_s sum_{k in s, l in s'} lambda_k^(Nt-tau) lambda_l^tau  A_i[k, l] B_j[l, k],
+#   A_i = Q_s^T Dh_s O_i Dh_s'^-1 Q_s',  B_j = Q_s'^T Dh_s' O_j^+ Dh_s^-1 Q_s,
+# with s' = s + (Delta N_up, Delta N_dn) of O_j^+. lambda_k^(Nt-tau) lambda_l^tau / lambda_0^Nt <= max(e^(-beta E_k),
+# e^(-beta E_l)) with lattice gaps E = -log(lambda/lambda_0)/delta, so only pairs with k or l "thermal" (weight
+# (lambda/lambda_0)^Nt > tol) are kept: rows A_i[k, :] and columns B_j[:, k] for thermal k, and columns A_i[:, l],
+# rows B_j[l, :] for thermal l. Operators act through Kronecker factors: a spin-up field is (single-spin matrix) x 1,
+# a spin-down field (-1)^(N_up) 1 x (single-spin matrix), for the state order c^+_{I,up} c^+_{J,dn}|0>.
+
+
+class Spectrum:
+    """dense eigensystems of the symmetrized transfer matrix per sector (cached), the largest eigenvalue lambda_0,
+    the thermal states of every sector and Z = sum of (lambda/lambda_0)^Nt over them"""
+
+    def __init__(self, model, tol=1e-12, verbose=False):
+        self.model, self.tol, self.verbose = model, tol, verbose
+        self.cache = {}
+        Nt = model.Nt
+        cut = math.log(tol) / Nt
+        bounds = {s: model.log_lambda_bound(*s) for s in model.sectors()}
+        ll0 = -np.inf
+        for s in sorted(model.sectors(), key=lambda s: -bounds[s]):
+            if bounds[s] < ll0 + cut:
+                break
+            ll0 = max(ll0, self.get(s)["loglam"].max())
+        self.ll0 = ll0
+        self.thermal = {}
+        for s, d in self.cache.items():
+            k = np.nonzero(Nt * (d["loglam"] - ll0) > math.log(tol))[0]
+            if len(k):
+                self.thermal[s] = k
+        self.Z = sum(np.exp(Nt * (self.cache[s]["loglam"][k] - ll0)).sum() for s, k in self.thermal.items())
+        self.ground = max(self.thermal, key=lambda s: self.cache[s]["loglam"].max())
+
+    def get(self, s):
+        if s not in self.cache:
+            t0 = time.time()
+            self.cache[s] = self.model.dense_sector(*s, continuum=False)
+            if self.verbose:
+                print(f"#   sector {s}: dim {len(self.cache[s]['loglam'])}, {time.time() - t0:.1f}s", flush=True)
+        return self.cache[s]
+
+    def gaps(self, s):
+        """lattice gaps E = -log(lambda/lambda_0)/delta of all states of sector s"""
+        return -(self.get(s)["loglam"] - self.ll0) / self.model.delta
+
+
+class WindowFock:
+    """window orbitals c_a = sum_x conj(V[x, a]) c_x as single-spin matrices per particle number, and ppp_wickn
+    Operators as lists of Kronecker factors (coefficient, U (up), D (down)) between sectors"""
+
+    def __init__(self, model, V):
+        self.model, self.n = model, model.n
+        V = np.asarray(V)
+        if np.iscomplexobj(V) and np.max(np.abs(V.imag)) < 1e-14 * max(1.0, np.max(np.abs(V))):
+            V = V.real                                     # real window: real arithmetic (2-4x faster)
+        self.m = V.shape[1]
+        n = self.n
+        self.ann = {(a, k): sum(np.conj(V[x, a]) * model.C[(x, k)] for x in range(n))
+                    for a in range(self.m) for k in range(1, n + 1)}
+        self.cre = {(a, k): sum(V[x, a] * model.C[(x, k + 1)].T for x in range(n))
+                    for a in range(self.m) for k in range(n)}
+
+    def _field(self, d, a, k):
+        if d:
+            return self.cre.get((a, k))
+        return self.ann.get((a, k))
+
+    def factors(self, op, s):
+        """(target sector, [(coef, U, D)]) of the Operator acting on sector s; terms that leave the Fock space vanish"""
+        sp = self.model.space
+        out, target = [], None
+        for c, fields in op.terms:
+            Na, Nb = s
+            U, D, sign = np.eye(sp.dim(Na)), np.eye(sp.dim(Nb)), 1.0
+            ok = True
+            for d, spin, a in reversed(fields):
+                if spin == 0:
+                    M = self._field(d, a, Na)
+                    if M is None:
+                        ok = False
+                        break
+                    U, Na = M @ U, Na + (1 if d else -1)
+                else:
+                    sign = -sign if Na % 2 else sign
+                    M = self._field(d, a, Nb)
+                    if M is None:
+                        ok = False
+                        break
+                    D, Nb = M @ D, Nb + (1 if d else -1)
+            if ok:
+                c = c * sign
+                if isinstance(c, complex) and c.imag == 0 and not np.iscomplexobj(U) and not np.iscomplexobj(D):
+                    c = c.real
+                out.append((c, U, D))
+                target = (Na, Nb)
+        return target, out
+
+    @staticmethod
+    def apply(fac, v):
+        """sum_t c_t (U_t x D_t) v for vectors v (K, dim_a, dim_b)"""
+        return sum(c * (U @ v @ D.T) for c, U, D in fac)
+
+    @staticmethod
+    def apply_left(fac, r):
+        """rows r^T (sum_t c_t U_t x D_t) for r (K, dim_a', dim_b')"""
+        return sum(c * (U.T @ r @ D) for c, U, D in fac)
+
+
+def _shift(op):
+    """(Delta N_up, Delta N_dn) of a ppp_wickn Operator"""
+    q, m = op.charge(), op.sz2()
+    return (q + m) // 2, (q - m) // 2
+
+
+def multifermion_correlators(spec, fock, ops, spectrum_states=12):
+    """exact C[i, j, tau] (n, n, Nt), one-point functions ex[0, i] = <O_i>, ex[1, i] = <O_i^+> (2, n), and the states
+    of the channel reached from the ground state: list of (gap E_l, A_i[0, l] B_i[l, 0] summed over i, per-operator
+    overlaps) for the `spectrum_states` largest weights"""
+    model = spec.model
+    n, Nt, ll0 = len(ops), model.Nt, spec.ll0
+    dA, dB = _shift(ops[0])
+    if any(_shift(o) != (dA, dB) for o in ops):
+        raise ValueError("operators of one channel must share charge and S_z")
+    sinks = [o.dagger() for o in ops]
+    ts = np.arange(Nt)
+    C = np.zeros((n, n, Nt), complex)
+    ex = np.zeros((2, n), complex)
+    levels = None
+    N = model.n
+    for s in model.sectors():
+        sp = (s[0] + dA, s[1] + dB)
+        if not (0 <= sp[0] <= N and 0 <= sp[1] <= N):
+            continue
+        Kt, Lt = spec.thermal.get(s, np.zeros(0, int)), spec.thermal.get(sp, np.zeros(0, int))
+        if len(Kt) == 0 and len(Lt) == 0:
+            continue
+        es, ep = spec.get(s), spec.get(sp)
+        da, db = model.space.dim(s[0]), model.space.dim(s[1])
+        dap, dbp = model.space.dim(sp[0]), model.space.dim(sp[1])
+        Xf = [fock.factors(x, sp)[1] for x in sinks]          # s' -> s
+        Yf = [fock.factors(y, s)[1] for y in ops]             # s -> s'
+        if len(Kt):
+            Qk = es["Q"][:, Kt]
+            r = (es["Dh"][:, None] * Qk).T.reshape(len(Kt), da, db)
+            v = (Qk / es["Dh"][:, None]).T.reshape(len(Kt), da, db)
+            Ar = np.array([(fock.apply_left(f, r).reshape(len(Kt), -1) / ep["Dh"]) @ ep["Q"] if f else
+                           np.zeros((len(Kt), dap * dbp)) for f in Xf])                       # (n, K, L)
+            Bc = np.array([(fock.apply(f, v).reshape(len(Kt), -1) * ep["Dh"]) @ ep["Q"] if f else
+                           np.zeros((len(Kt), dap * dbp)) for f in Yf])                       # (n, K, L): B[l, k]
+            Lw = np.exp((Nt - ts)[:, None] * (es["loglam"][Kt] - ll0)[None, :])
+            Mw = np.exp(ts[:, None] * (ep["loglam"] - ll0)[None, :])
+            for t in range(Nt):
+                C[:, :, t] += np.einsum("ikl,jkl->ij", Ar * (Lw[t][:, None] * Mw[t][None, :]), Bc)
+            if s == spec.ground:
+                k0 = int(np.argmax(es["loglam"][Kt]))
+                w = np.einsum("ik,ik->k", Ar[:, k0], Bc[:, k0])
+                order = np.argsort(-np.abs(w))[:spectrum_states]
+                order = order[np.abs(w[order]) > 1e-12 * max(np.abs(w).max(), 1e-300)]
+                levels = [(float(-(ep["loglam"][l] - ll0) / model.delta), complex(w[l]),
+                           (Ar[:, k0, l] * Bc[:, k0, l])) for l in sorted(order, key=lambda l: -ep["loglam"][l])]
+            if (dA, dB) == (0, 0):
+                wk = np.exp(Nt * (es["loglam"][Kt] - ll0))
+                for row, facs in enumerate((Xf, Yf)):
+                    for i, f in enumerate(facs):
+                        if f:
+                            diag = np.einsum("kx,xk->k", (fock.apply_left(f, r).reshape(len(Kt), -1) / es["Dh"]),
+                                             es["Q"][:, Kt])
+                            ex[row, i] += (wk * diag).sum()
+        if len(Lt):
+            Ql = ep["Q"][:, Lt]
+            v = (Ql / ep["Dh"][:, None]).T.reshape(len(Lt), dap, dbp)
+            r = (ep["Dh"][:, None] * Ql).T.reshape(len(Lt), dap, dbp)
+            Ac = np.array([(fock.apply(f, v).reshape(len(Lt), -1) * es["Dh"]) @ es["Q"] if f else
+                           np.zeros((len(Lt), da * db)) for f in Xf])                         # (n, L, K): A[k, l]
+            Br = np.array([(fock.apply_left(f, r).reshape(len(Lt), -1) / es["Dh"]) @ es["Q"] if f else
+                           np.zeros((len(Lt), da * db)) for f in Yf])                         # (n, L, K): B[l, k]
+            if len(Kt):
+                Ac[:, :, Kt] = 0                                   # pairs with thermal k are in the first part
+            Lw = np.exp((Nt - ts)[:, None] * (es["loglam"] - ll0)[None, :])
+            Mw = np.exp(ts[:, None] * (ep["loglam"][Lt] - ll0)[None, :])
+            for t in range(Nt):
+                C[:, :, t] += np.einsum("ilk,jlk->ij", Ac * (Mw[t][:, None] * Lw[t][None, :]), Br)
+    return C / spec.Z, ex / spec.Z, levels or []
+
+
+# =============================================================================
 # Fixed-field check of the operator mapping against an explicit fermion matrix
 # =============================================================================
 

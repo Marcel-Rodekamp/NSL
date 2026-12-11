@@ -1,6 +1,7 @@
 #ifndef NSL_LINALG_DET_TPP
 #define NSL_LINALG_DET_TPP
 
+#include <limits>
 #include "../Tensor.hpp"
 
 namespace NSL::LinAlg {
@@ -14,7 +15,13 @@ Type det(const NSL::Tensor<Type> & t){
 
 template <typename Type> 
 Type logdet(const NSL::Tensor<Type> & t){
-    
+    if (!torch::isfinite(t).all().template item<bool>()) {
+        // A non-finite matrix (e.g. e^phi overflowing in a wild HMC trajectory in the spin basis): no LAPACK call,
+        // since MKL's ZGEBAL (inside linalg_eigvals) aborts on NaN and the process then crashes. The NaN action makes
+        // the HMC reject the proposal (non-finite dH).
+        return Type(std::numeric_limits<NSL::RealTypeOf<Type>>::quiet_NaN());
+    }
+
     NSL::Tensor<Type> ev = torch::linalg_eigvals(t); // eigenvalues of the sausage (slowest part of the calculation, but what can we do?)
     NSL::Tensor<Type> logev=torch::log(ev);    // logarithm of eigenvalues
 
@@ -26,7 +33,13 @@ Type logdet(const NSL::Tensor<Type> & t){
 
 template <typename Type> 
 Type logdet1plusF(const NSL::Tensor<Type> & t){
-    
+    if (!torch::isfinite(t).all().template item<bool>()) {
+        // A non-finite matrix (e.g. e^phi overflowing in a wild HMC trajectory in the spin basis): no LAPACK call,
+        // since MKL's ZGEBAL (inside linalg_eigvals) aborts on NaN and the process then crashes. The NaN action makes
+        // the HMC reject the proposal (non-finite dH).
+        return Type(std::numeric_limits<NSL::RealTypeOf<Type>>::quiet_NaN());
+    }
+
     NSL::Tensor<Type> ev = torch::linalg_eigvals(t);   // eigenvalues of the sausage (slowest part of the calculation, but what can we do?)
     NSL::Tensor<Type> log1plusF=torch::log(1.0+ev);    // logarithm of 1+eigenvalues
 

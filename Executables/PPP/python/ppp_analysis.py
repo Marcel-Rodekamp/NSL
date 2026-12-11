@@ -126,6 +126,17 @@ def reweight(num, w):
     return n * r.mean(axis=0)[None] - (n - 1) * r
 
 
+def default_binsize(chains, target=200):
+    """bin size (configurations) for about `target` jackknife bins over a run's WickChains: bins never cross
+    chains, so the size divides the shortest chain into round(target / n_chains) bins (at least one), rounded
+    down to a multiple of the stored bin. A total-count rule (n_configs // target) can exceed half a chain and
+    leave most of every chain unused (V1 of the singlet-fission validation: 390 of 620 per chain)."""
+    b = chains[0].bin
+    per = max(1, round(target / len(chains)))
+    shortest = min(c.nbins for c in chains) * b
+    return max(b, shortest // per // b * b)
+
+
 def _binned_dataset(ds, binsize, start=0, t=None):
     """bin averages of an h5 dataset along axis 0 (from `start`); with t, only that index of axis 1 (time slice)"""
     nb = (ds.shape[0] - start) // binsize
@@ -499,10 +510,21 @@ def effective_energy(c, delta):
         return np.log(c[..., :-1] / c[..., 1:]) / delta
 
 
-def gevp_vectors(C, t0, td):
+def gevp_vectors(C, t0, td, rcond=1e-10):
     """generalized eigenvectors of C(td) v = lambda C(t0) v for a symmetric correlator matrix C (Nt, m, m),
-    sorted by decreasing lambda (lowest energy first); normalized so that v^T C(t0) v = 1"""
-    w, v = sla.eigh(0.5 * (C[td] + C[td].T), 0.5 * (C[t0] + C[t0].T))
+    sorted by decreasing lambda (lowest energy first); normalized so that v^T C(t0) v = 1.
+    C(t0) must be positive definite. If it is not (noise, or operators that are linearly dependent within the
+    statistics), its eigen-directions with eigenvalue <= rcond times the largest are dropped and the GEVP is solved
+    on the rest, so fewer than m vectors come back."""
+    A, B0 = 0.5 * (C[td] + C[td].T), 0.5 * (C[t0] + C[t0].T)
+    lam, Q = np.linalg.eigh(B0)
+    keep = lam > rcond * lam.max()
+    if keep.all():
+        w, v = sla.eigh(A, B0)
+    else:
+        P = Q[:, keep] / np.sqrt(lam[keep])
+        w, u = np.linalg.eigh(P.T @ A @ P)
+        v = P @ u
     return v[:, np.argsort(w)[::-1]]
 
 
@@ -837,8 +859,11 @@ class WickChain:
     """One file of ppp_reduce_wick.py: full correlator matrices (bins of weight * value) and one-point functions of
     the operator sectors of an operator set (ppp_wickn)."""
 
-    def __init__(self, path, discard=0):
+    def __init__(self, path, discard=0, disconnected="sources"):
+        if disconnected not in ("sources", "slices"):
+            raise ValueError(f"disconnected must be 'sources' or 'slices', not {disconnected!r}")
         self.path = path
+        self.disconnected = disconnected
         self.tag = os.path.splitext(os.path.basename(path))[0]
         m = RUN_RE.match(self.tag)
         self.run = m.group("run") if m else self.tag
@@ -868,8 +893,20 @@ class WickChain:
         return self._read("weights", rebin)
 
     def correlator(self, sector, rebin=1, t=None):
-        """bins of weight * <O_i(tau) O_j^+>, (nbins, Nt, n, n) complex (with t: (nbins, n, n))"""
-        return self._read(f"sectors/{sector}/correlator", rebin, t)
+        """bins of weight * <O_i(tau) O_j^+>, (nbins, Nt, n, n) complex (with t: (nbins, n, n)).
+        disconnected = "sources" (default): the fully disconnected part is the source-slice estimate, i.e. the full
+        Wick contraction per source. Files written with the all-slice estimate (ppp_reduce_wick.py --disconnected
+        slices) store the shift to it, which is subtracted here. "slices" keeps the shift: same mean, but on
+        bridge-link ensembles infinite variance for multi-field operators (configurations near a zero of the
+        determinant; see ppp_reduce_wick.py)."""
+        C = self._read(f"sectors/{sector}/correlator", rebin, t)
+        node = f"sectors/{sector}/disconnected_shift"
+        if self.disconnected == "sources":
+            with h5py.File(self.path, "r") as f:
+                has_shift = node in f
+            if has_shift:
+                C = C - self._read(node, rebin, t)
+        return C
 
     def expectation(self, sector, rebin=1):
         """bins of weight * (<O_i>, <O_i^+>), (nbins, 2, n)"""
@@ -933,6 +970,68 @@ def tail_stats(x, frac=0.02, kmin=20):
     if top[k] > 0:
         out["alpha"] = float(1 / np.mean(np.log(top[:k] / top[k])))
     return out
+
+
+TAIL_TAUS = (0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0, 32.0, 48.0)
+
+
+def wick_tail_profile(chains, sector, taus=None, alpha_min=2.0):
+    """heavy tails of a sector's diagonal correlators C_ii(tau) over the chains of a run (WickChain), per Wick bin
+    (one configuration per bin unless the files were reduced with --bin > 1: then the tails of bin averages).
+
+    For every tau of the grid (default TAIL_TAUS up to beta/2, each on its nearest time slice) and operator i: the
+    Hill exponent alpha (tail_stats) of the reweighted series u = reweighted_series(C_ii / w, w), whose fluctuations
+    are those of the reweighted mean. The four-field correlators of the singlet-fission validation (V0) have
+    alpha < 2 (infinite variance) beyond tau kappa ~ 2-3, where bin errors become unreliable (z^2 against exact up
+    to 2.5-3); tau_tail locates that point for any lattice and operator set.
+
+    Returns dict(taus (the grid on the time slices), alpha (len taus): median over the operators, alpha_min_op:
+    the smallest over the operators, alpha_op (n, len taus), tau_tail: the largest grid tau such that the median
+    alpha >= alpha_min at it and at every smaller grid tau (0 if already the first one fails; nan if alpha is
+    undefined), t_tail: its time slice)."""
+    c0 = chains[0]
+    beta = c0.Nt * c0.delta
+    grid = [x for x in (TAIL_TAUS if taus is None else taus) if 0 < x <= beta / 2 + 1e-9]
+    ts = sorted({int(round(x / c0.delta)) for x in grid} - {0})
+    w = np.concatenate([c.weights() for c in chains])
+    if not np.iscomplexobj(w) or not np.any(np.imag(w)):
+        w = np.real(w)
+    alpha = None
+    for k, t in enumerate(ts):
+        X = np.concatenate([c.correlator(sector, 1, t) for c in chains])            # (nbins, n, n)
+        if alpha is None:
+            alpha = np.full((X.shape[-1], len(ts)), np.nan)
+        for i in range(X.shape[-1]):
+            u = reweighted_series(np.real(X[:, i, i] / w), w)     # mu != 0: the real part per configuration
+            alpha[i, k] = tail_stats(u)["alpha"]
+    med = np.nanmedian(alpha, axis=0) if alpha is not None and np.isfinite(alpha).any() else np.full(len(ts), np.nan)
+    taus_on = np.array(ts) * c0.delta
+    if not np.isfinite(med).any():
+        tau_tail, t_tail = np.nan, -1
+    else:
+        ok = np.cumprod(np.nan_to_num(med, nan=0.0) >= alpha_min).astype(bool)
+        tau_tail = float(taus_on[ok][-1]) if ok.any() else 0.0
+        t_tail = int(ts[np.count_nonzero(ok) - 1]) if ok.any() else 0
+    return dict(taus=taus_on, alpha=med, alpha_min_op=np.nanmin(alpha, axis=0) if alpha is not None else med,
+                alpha_op=alpha, tau_tail=tau_tail, t_tail=t_tail, per=c0.bin)
+
+
+def tail_note(profile):
+    """one line about a wick_tail_profile: tau_tail and the median alpha on the grid"""
+    if not np.isfinite(profile["tau_tail"]):
+        return "tails: alpha undefined"
+    per = "configuration" if profile["per"] == 1 else f"bin of {profile['per']}"
+    grid = ", ".join(f"{a:.2f}" for a in profile["alpha"])
+    return (f"tails: median alpha >= 2 up to tau = {profile['tau_tail']:g} (Hill alpha per {per} at tau = "
+            f"{', '.join(f'{x:g}' for x in profile['taus'])}: {grid})")
+
+
+def clip_window(window, t_tail):
+    """fit window (time slices) ended at the tail limit t_tail; None if fewer than 3 slices remain"""
+    if window is None:
+        return None
+    a, b = window[0], min(window[1], t_tail)
+    return (a, b) if b - a >= 2 else None
 
 
 def tail_curve(x):

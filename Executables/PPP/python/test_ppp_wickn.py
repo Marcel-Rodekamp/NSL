@@ -14,6 +14,9 @@ ppp_wickn evaluated on window-projected blocks of G = M^-1. Checked:
      between different (S, M) vanish on every configuration
   c. regression against ppp_wick (exciton singlet and triplet, pp, hh)
   d. charge conjugation: <C(X) C(Y)>[phi] = <X Y>[-phi] on a bipartite chain, and C(C(O)) = +-O
+  e. the disconnected part: factorised correlator = source estimate from one_point; disconnected_shift
+  f. three-point functions <O_i(s + T) X(s + tau) O_j^+(s)> (one-body X plus a constant, every 0 < tau < T, wrapped
+     sinks, sinks and sources of different operator lists, sources on every and on every second slice)
 """
 
 import os
@@ -92,6 +95,24 @@ class Fock:
             return np.trace(P[Nt] @ Pi[t] @ X @ P[t] @ Pi[s] @ Y @ P[s]) / self.Z
         t -= Nt
         return np.trace(X @ P[t] @ P[Nt] @ Pi[s] @ Y @ P[s] @ Pi[t]) / self.Z
+
+    def segment(self, a, b):
+        """transfer matrices from time a to time b, 0 <= a <= b <= a + Nt, a < Nt (b >= Nt: across the boundary)"""
+        Nt, P, Pi = self.Nt, self.prefix, self.inv
+        if b <= Nt:
+            return P[b] @ Pi[a]
+        return P[b - Nt] @ P[Nt] @ Pi[a]
+
+    def corr3(self, X, Y, W, s, tau, T):
+        """physical <X(s + T) Y(s + tau) W(s)> for 0 < tau < T < Nt (cyclic trace; times mod Nt)"""
+        Nt = self.Nt
+        t1, t2 = s + tau, s + T
+        # the cyclic trace starting at the latest time below Nt avoids segments that start beyond the boundary
+        if t2 < Nt:
+            return np.trace(self.segment(t2, s + Nt) @ X @ self.segment(t1, t2) @ Y @ self.segment(s, t1) @ W) / self.Z
+        if t1 < Nt:
+            return np.trace(self.segment(t1, t2) @ Y @ self.segment(s, t1) @ W @ self.segment(t2 - Nt, s) @ X) / self.Z
+        return np.trace(self.segment(s, t1) @ W @ self.segment(t2 - Nt, s) @ X @ self.segment(t1 - Nt, t2 - Nt) @ Y) / self.Z
 
     def expect(self, X):
         """<X(t)> averaged over t"""
@@ -277,6 +298,78 @@ def main():
             dev_cc = max(dev_cc, max(abs(b.get(f, 0) - sgn * a.get(f, 0)) for f in set(a) | set(b)))
     results["d <C(X) C(Y)>[phi] = <X Y>[-phi]"] = dev_c
     results["d C(C(O)) = (-1)^(number of fields) O"] = dev_cc
+
+    # e. the disconnected part: with no propagation between different times (F, B = 0 at tau >= 1) the correlator of
+    # neutral operators is its fully disconnected part, 1/n_src sum_s <O_i(s + tau)><O_j^+(s)> from one_point; the
+    # shift to the all-slice estimate vanishes when every slice is a source
+    n, Nt, m = 4, 6, 4
+    fk = Fock(lattice("chain", n), rng.normal(0.0, 0.7, (Nt, n)), 0.35)
+    V = random_window(n, m, rng)
+    ops = operator_sets(m)["2-field exciton singlet"] + operator_sets(m)["4-field 1TT"]
+    src = [0, 3]
+    F, B, E = wn.blocks_from_G(fk.G, V, src)
+    F[:, 1:], B[:, 1:] = 0, 0
+    C = wn.correlator(wn.Plan(ops, ops), F, B, E, src)
+    a, b = wn.one_point(ops, E)
+    tt = (np.array(src)[None, :] + np.arange(Nt)[:, None]) % Nt
+    D_src = np.einsum("iuk,jk->iju", a[:, tt], b[:, src]) / len(src)
+    results["e factorized correlator (no propagation) = source estimate from one_point, tau >= 1"] = \
+        rel(C[:, :, 1:], D_src[:, :, 1:])
+    D_all = np.einsum("iut,jt->iju", a[:, (np.arange(Nt)[:, None] + np.arange(Nt)[None, :]) % Nt], b) / Nt
+    results["e disconnected_shift = all-slice minus source estimate"] = \
+        rel(wn.disconnected_shift(a, b, src), D_all - D_src)
+    results["e disconnected_shift = 0 when every slice is a source"] = \
+        float(np.max(np.abs(wn.disconnected_shift(a, b, list(range(Nt))))) / np.max(np.abs(D_all)))
+
+    # f. three-point functions <O_i(s + T) X(s + tau) O_j^+(s)> with one-body insertions X (complex, plus a constant),
+    # all 0 < tau < T, sink times that wrap; sinks and sources of different operator lists (singlet excitons and 1TT,
+    # triplet excitons, pp pairs); sources on every slice and on every second slice
+    for kind, n, Nt, m, src, Ts in (("chain", 4, 6, 3, list(range(6)), [2, 3, 4, 5]),
+                                    ("triangle", 4, 6, 4, [1, 3, 5], [2, 4])):
+        phi = rng.normal(0.0, 0.7, (Nt, n)) + 1j * rng.normal(0.0, 0.2, (Nt, n))
+        fk = Fock(lattice(kind, n), phi, 0.35)
+        V = random_window(n, m, rng)
+        F, B, E = wn.blocks_from_G(fk.G, V, src)
+        xs = [rng.normal(size=(m, m)) + 1j * rng.normal(size=(m, m)) for _ in range(2)]
+        consts = [0.0, 0.8 - 0.3j]
+        Xf = [fk.op(wn.Operator([(x[a, b], ((1, s, a), (0, s, b))) for a in range(m) for b in range(m) for s in (0, 1)]),
+                    V) + c * fk.I for x, c in zip(xs, consts)]
+        sets = operator_sets(m)
+        cases = {"singlet excitons -> 1TT, excitons": (sets["4-field 1TT"] + sets["2-field exciton singlet"][:1],
+                                                       sets["2-field exciton singlet"][:2]),
+                 "triplet excitons M=1": (sets["2-field exciton triplet M=1"], sets["2-field exciton triplet M=1"]),
+                 "pp singlets": (sets["2-field pp singlet"], sets["2-field pp singlet"])}
+        for name, (sinks, sources_ops) in cases.items():
+            C3 = wn.correlator3(wn.Plan(sinks, sources_ops), F, B, E, src, Ts, xs, consts, average=False)
+            ref = np.zeros_like(C3)
+            Ws = [fk.op(o.dagger(), V) for o in sinks]
+            Ys = [fk.op(o, V) for o in sources_ops]
+            for k, s in enumerate(src):
+                for iT, T in enumerate(Ts):
+                    for tau in range(1, T):
+                        for i, Wi in enumerate(Ws):
+                            for x, X in enumerate(Xf):
+                                for j, Yj in enumerate(Ys):
+                                    ref[i, x, j, k, iT, tau] = fk.corr3(Wi, X, Yj, s, tau, T)
+            results[f"f {kind}{n} 3-point {name}"] = rel(C3, ref)
+        # the identity as the sink: <X(s + tau) O_j^+(s)>, the vacuum term of a vacuum-channel sink
+        ident = wn.Operator([(1.0, ())])
+        sources_ops = sets["2-field exciton singlet"][:2]
+        C2x = wn.correlator3(wn.Plan([ident], sources_ops), F, B, E, src, Ts, xs, consts, average=False)
+        Ys = [fk.op(o, V) for o in sources_ops]
+        ref = np.zeros_like(C2x)
+        for k, s in enumerate(src):
+            for iT, T in enumerate(Ts):
+                for tau in range(1, T):
+                    for x, X in enumerate(Xf):
+                        for j, Yj in enumerate(Ys):
+                            ref[0, x, j, k, iT, tau] = fk.corr(X, Yj, s, tau)
+        results[f"f {kind}{n} identity sink: <X(s + tau) O^+(s)>"] = rel(C2x, ref)
+        try:
+            wn.correlator3(wn.Plan(sinks, sources_ops), F, B, E, src, [1], xs)
+            results[f"f {kind}{n} sink off the source slices is refused"] = 0.0 if len(src) == Nt else 1.0
+        except ValueError:
+            results[f"f {kind}{n} sink off the source slices is refused"] = 0.0 if len(src) < Nt else 1.0
 
     width = max(len(k) for k in results)
     bad = 0

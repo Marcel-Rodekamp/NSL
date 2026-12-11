@@ -2,7 +2,7 @@
 """Reduction with the general Wick engine: correlator matrices of multi-fermion operators of a measured ensemble.
 
     python ppp_reduce_wick.py chain.yml --ops opset.h5 [--h5 chain.h5] [--stage1 reduced.h5 | --weights w.npz]
-                              [-o wick.h5] [--bin 1] [--max-configs N] [--overwrite]
+                              [-o wick.h5] [--bin 1] [--max-configs N] [--sectors A,B] [--overwrite]
 
 Input
   chain.yml, and its h5 file (fileIO: h5file) with window-projected propagators of every configuration, written by
@@ -10,30 +10,49 @@ Input
       <name>/markovChain/<id>/propagator/eigenbasis/particle/invM[t,<s>], invM[<s>,t], invM[t,t]   (Nt, m, m)
   and the window in <name>/Meta/propagator/eigenbasis/eigenvectors. Only the particle species is read: in the
   charge basis the spin-down propagator equals it (ppp_wickn).
-  --ops: an operator set (ppp_wickn.save_operator_set): sectors of operators on the same window.
-  --stage1: the stage-1 file of the same chain (ppp_reduce.py or measure_PPP); required for bridge-link or complex-
-  action runs. Its per-configuration weights (ppp_analysis.config_weights: 1/Lambda, e^{-i Im S}) multiply every
-  value before binning, exactly as in stages 1 and 2.
+  --ops: an operator set (ppp_wickn.save_operator_set): sectors of operators on the same window. A set written in
+  symmetry-adapted orbitals (adapted_basis U, from ppp_opset.py for windows with degenerate levels) gets the blocks
+  rotated to those orbitals, U^+ G U, before the contractions.
+  --stage1: the stage-1 file of the same chain (ppp_reduce.py or measure_PPP); required for complex-action runs and
+  for bridge-link runs on a partial window, unless --weights is given. Its per-configuration weights
+  (ppp_analysis.config_weights: 1/Lambda, e^{-i Im S}) multiply every value before binning, exactly as in stages 1
+  and 2. Without it, a bridge-link run on a complete window (m = Nx, e.g. propagators re-measured in the eigenbasis
+  only) gets 1/Lambda from the equal-time blocks, G(t, t) = V E(t) V^+ in the site basis (window_bridge_weight; the
+  same Lambda as ppp_reduce.bridge_lambda).
   --weights: instead of --stage1, an npz file with the arrays `ids` and `weight` (real or complex) per configuration,
-  e.g. 1/Lambda recomputed from the stored fields when the measurement has no stage-1 file (window-only measurements
-  of large lattices). Every reduced configuration must be listed.
+  e.g. 1/Lambda recomputed from the stored fields when the measurement has no stage-1 file and the window is partial
+  (window-only measurements of large lattices such as tubes). Every reduced configuration must be listed.
+  --sectors: only these sectors of the set (comma-separated names).
 
 Per configuration and sector (ppp_wickn.correlator, tested against exact Fock-space traces in test_ppp_wickn.py):
   correlator[i, j, tau] = 1/n_src sum_s <O_i(s + tau) O_j^+(s)>, the full (not connected) physical correlator:
       operator-ordered at tau = 0 (contact terms included), antiperiodic sign applied to odd operators whose sink
       wraps around the time boundary
+      --disconnected sources (the default): the full Wick contraction per source, disconnected part included.
+      --disconnected slices: the fully disconnected part <O_i(s + tau)><O_j^+(s)> averaged over ALL time slices
+      instead (ppp_wickn.disconnected_shift, stored as disconnected_shift). Same mean, but NOT for bridge-link
+      ensembles: they sample configurations near zeros of the determinant, where G ~ u v^T / lambda. A determinant of
+      G entries is linear in 1/lambda (matrix determinant lemma), so the full contraction is at most ~1/lambda^2
+      (both spins), which the measure ~lambda^2 cancels; the product of two separate one-point determinants is
+      ~1/lambda^4, and the shift, which separates it from the connected terms, has infinite variance for multi-field
+      operators (V2 decapentaene, N_t = 192: one configuration at s_min/s_max = 3e-7 gave a bin 1e7 times the
+      median). ppp_analysis.WickChain subtracts a stored shift by default.
   expectation[:, i] = (<O_i>, <O_i^+>), averaged over all time slices; subtract <O_i><O_j^+> (ensemble averages)
       in the analysis for operators with the quantum numbers of the vacuum
 
 Output (plain h5py; b = bin of --bin consecutive configurations; bins of weight * value, as in stage 2):
   attrs                         stage = "wick", VERSION, name, Nt, Nx, beta, delta, mu, sources, m, bin, n_bins,
-                                n_configs, contact_terms = 1, wrap_sign = 1, ops_file, input_h5
+                                n_configs, contact_terms = 1, wrap_sign = 1, ops_file, input_h5,
+                                disconnected ("all slices" or "sources"), weights_from ("stage1", "npz", "window", "none")
   weights                       (b,) bin averages of the weight (1 without bridge link and phase)
   config/first_id               (b,) first configuration id of every bin
-  window/eigenvectors           (Nx, m)
+  window/eigenvectors           (Nx, m) the measured window; adapted_basis (m, m) if the set has one
   sectors/<name>/{labels, charge, twoS, twoM}
   sectors/<name>/correlator     (b, Nt, n, n) complex
   sectors/<name>/expectation    (b, 2, n) complex
+  sectors/<name>/disconnected_shift  (b, Nt, n, n) complex, neutral S_z = 0 sectors with --disconnected slices:
+                                the all-slice minus the source estimate of the disconnected part, already in
+                                `correlator` (correlator - disconnected_shift = the source estimate, VERSION 1)
 ppp_analysis.WickChain reads it; ppp_analysis.wick_bins forms the reweighted pseudo-bins.
 """
 
@@ -52,7 +71,7 @@ import ppp_analysis as pa  # noqa: E402
 import ppp_reduce as r1  # noqa: E402
 import ppp_wickn as wn  # noqa: E402
 
-VERSION = 1
+VERSION = 2               # 2: disconnected part over all time slices (2026-12-07)
 
 
 def blocks(group, sources, Nt):
@@ -61,6 +80,35 @@ def blocks(group, sources, Nt):
     F = np.array([r1.read_tensor(group[f"invM[t,{s}]"])[(s + tt) % Nt] for s in sources])
     B = np.array([r1.read_tensor(group[f"invM[{s},t]"])[(s + tt) % Nt] for s in sources])
     return F, B, r1.read_tensor(group["invM[t,t]"])
+
+
+def window_bridge_weight(E, V, theta, slc):
+    """1/Lambda of one configuration from its equal-time eigenbasis blocks E (Nt, m, m) on a complete window
+    (V unitary, m = Nx): G(t, t) = V E(t) V^+ in the site basis, then ppp_reduce.bridge_lambda"""
+    Gtt = V @ E @ np.conj(V).T
+    lam, _ = r1.bridge_lambda(r1.bridge_block(Gtt, slc), theta)
+    return 1.0 / lam
+
+
+def weight_source(args, yml, fin, name, V):
+    """how the per-configuration weights are obtained: ("stage1", None), ("npz", None), ("window", (theta, slice)) or
+    ("none", None); raises SystemExit when none works"""
+    sysyml = yml["system"]
+    complex_action = float(sysyml.get("mu", 0.0)) != 0.0 or float(sysyml.get("offset", 0.0)) != 0.0
+    if args.stage1:
+        return "stage1", None
+    if getattr(args, "weights", None):           # ppp_reduce_three has no --weights
+        return "npz", None
+    bridge = f"{name}/Meta/bridge" in fin
+    if complex_action:
+        raise SystemExit("complex-action run: --stage1 or --weights is needed for the weights")
+    if not bridge:
+        return "none", None
+    complete = V is not None and V.shape[0] == V.shape[1] and np.allclose(np.conj(V).T @ V, np.eye(V.shape[1]),
+                                                                          atol=1e-10)
+    if not complete:
+        raise SystemExit("bridge-link run on a partial window: --stage1 or --weights is needed for the weights")
+    return "window", r1.bridge_settings(yml, fin[f"{name}/Meta/bridge"])
 
 
 def main(argv=None):
@@ -74,7 +122,11 @@ def main(argv=None):
     p.add_argument("-o", "--output", help="output file (default: wick/<h5 name>)")
     p.add_argument("--bin", type=int, default=1)
     p.add_argument("--max-configs", type=int, default=0)
+    p.add_argument("--sectors", help="only these sectors (comma-separated names)")
     p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--disconnected", choices=["slices", "sources"], default="sources",
+                   help="estimate of the fully disconnected part <O_i><O_j^+>: the source slices of the connected "
+                        "part (default) or all time slices (infinite variance on bridge-link ensembles; see above)")
     args = p.parse_args(argv)
 
     with open(args.yml) as fh:
@@ -88,7 +140,17 @@ def main(argv=None):
     if os.path.exists(out) and not args.overwrite:
         raise SystemExit(f"{out} exists (use --overwrite)")
     sectors, m, Vops = wn.load_operator_set(args.ops)
+    if args.sectors:
+        want = args.sectors.split(",")
+        unknown = [s for s in want if s not in sectors]
+        if unknown:
+            raise SystemExit(f"sectors {unknown} are not in {args.ops}")
+        sectors = {s: sectors[s] for s in want}
+    U = wn.load_adapted_basis(args.ops)            # operators in adapted orbitals: rotate the blocks (ppp_opset)
     plans = {s: wn.Plan(ops, ops) for s, (_, ops, _) in sectors.items()}
+    # sectors whose operators can have one-point functions (neutral, S_z = 0): the disconnected part is shifted there
+    neutral = {s for s, (_, _, qn) in sectors.items() if np.all(qn["charge"] == 0) and np.all(qn["twoM"] == 0)}
+    shift = args.disconnected == "slices"
     for s, pl in plans.items():
         print(f"sector {s}: {pl.n_i} operators, {pl.n_term_pairs()} term pairs")
 
@@ -103,13 +165,13 @@ def main(argv=None):
         V = r1.read_tensor(fin[meta]) if meta in fin else None
         if V is not None and V.shape[1] != m:
             raise SystemExit(f"the window of {h5in} has {V.shape[1]} orbitals, the operator set {m}")
-        if V is not None and Vops is not None and not np.allclose(V, Vops, atol=1e-10):
+        if V is not None and Vops is not None and not np.allclose(V if U is None else V @ U, Vops, atol=1e-10):
             raise SystemExit("the operator set was built on another window than the measured one")
-        bridge = f"{name}/Meta/bridge" in fin
+        wfrom, bridge_set = weight_source(args, yml, fin, name, V)
         sources = r1.sources_of(chain[f"{ids[0]}/propagator/eigenbasis/particle"])
 
     w_cfg = None
-    if args.stage1:
+    if wfrom == "stage1":
         st1 = pa.Chain(args.stage1)
         w_all = pa.config_weights(st1)
         if w_all is not None:
@@ -118,15 +180,13 @@ def main(argv=None):
             if missing:
                 raise SystemExit(f"{len(missing)} configurations are missing in {args.stage1} (first {missing[0]})")
             w_cfg = {i: w_all[pos[i]] for i in ids}
-    elif args.weights:
+    elif wfrom == "npz":
         wf = np.load(args.weights)
         pos = {int(i): k for k, i in enumerate(wf["ids"])}
         missing = [i for i in ids if i not in pos]
         if missing:
             raise SystemExit(f"{len(missing)} configurations are missing in {args.weights} (first {missing[0]})")
         w_cfg = {i: wf["weight"][pos[i]] for i in ids}
-    elif bridge or mu != 0.0 or float(sysyml.get("offset", 0.0)) != 0.0:
-        raise SystemExit("bridge-link or complex-action run: --stage1 or --weights is needed for the weights")
 
     B = max(1, args.bin)
     nb = len(ids) // B
@@ -139,12 +199,15 @@ def main(argv=None):
         a.update(dict(stage="wick", VERSION=VERSION, name=name, Nt=Nt, Nx=int(sysyml["nions"]), beta=beta,
                       delta=beta / Nt, mu=mu, sources=np.array(sources), m=m, bin=B, n_bins=nb, n_configs=nb * B,
                       contact_terms=1, wrap_sign=1, ops_file=os.path.abspath(args.ops), input_h5=os.path.abspath(h5in),
+                      disconnected="all slices" if shift else "sources", weights_from=wfrom,
                       input_yml_text=yml_text, created=datetime.datetime.now().isoformat(timespec="seconds")))
         dtype_w = complex if (w_cfg is not None and np.iscomplexobj(next(iter(w_cfg.values())))) else float
         dw = fo.create_dataset("weights", (nb,), dtype_w)
         dfirst = fo.create_dataset("config/first_id", (nb,), np.int64)
         if V is not None:
             fo["window/eigenvectors"] = V
+        if U is not None:
+            fo["adapted_basis"] = U
         dsets = {}
         for s, (labels, ops, qn) in sectors.items():
             g = fo.create_group(f"sectors/{s}")
@@ -153,24 +216,38 @@ def main(argv=None):
                 g[k] = v
             n = len(ops)
             dsets[s] = (g.create_dataset("correlator", (nb, Nt, n, n), complex),
-                        g.create_dataset("expectation", (nb, 2, n), complex))
+                        g.create_dataset("expectation", (nb, 2, n), complex),
+                        g.create_dataset("disconnected_shift", (nb, Nt, n, n), complex)
+                        if (shift and s in neutral) else None)
         chain = fin[f"{name}/markovChain"]
         for b in range(nb):
-            acc = {s: [0.0, 0.0] for s in sectors}
+            acc = {s: [0.0, 0.0, 0.0] for s in sectors}
             wsum = 0.0
             for i in ids[b * B:(b + 1) * B]:
                 F, Bk, E = blocks(chain[f"{i}/propagator/eigenbasis/particle"], sources, Nt)
-                w = 1.0 if w_cfg is None else w_cfg[i]
+                if wfrom == "window":
+                    w = window_bridge_weight(E, V, *bridge_set)
+                else:
+                    w = 1.0 if w_cfg is None else w_cfg[i]
+                if U is not None:
+                    F, Bk, E = wn.rotate_blocks(U, F, Bk, E)
                 wsum = wsum + w
                 for s, (_, ops, _) in sectors.items():
                     C = wn.correlator(plans[s], F, Bk, E, sources)          # (n, n, Nt)
+                    one = wn.one_point(ops, E)                               # (2, n, Nt)
+                    if shift and s in neutral:
+                        dD = wn.disconnected_shift(one[0], one[1], sources)
+                        C = C + dD
+                        acc[s][2] = acc[s][2] + w * np.moveaxis(dD, 2, 0)
                     acc[s][0] = acc[s][0] + w * np.moveaxis(C, 2, 0)
-                    acc[s][1] = acc[s][1] + w * wn.expectation(ops, E)
+                    acc[s][1] = acc[s][1] + w * one.mean(axis=-1)
             dw[b] = wsum / B
             dfirst[b] = ids[b * B]
             for s in sectors:
                 dsets[s][0][b] = acc[s][0] / B
                 dsets[s][1][b] = acc[s][1] / B
+                if dsets[s][2] is not None:
+                    dsets[s][2][b] = acc[s][2] / B
             if time.time() - last > 60 or b == nb - 1:
                 last = time.time()
                 print(f"  bin {b + 1}/{nb} ({(b + 1) * B} configurations, {time.time() - t_start:.0f} s)", flush=True)

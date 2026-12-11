@@ -7,7 +7,8 @@ determinant of propagator elements. This module evaluates
     C_ij(s, tau) = < O_i(s + tau) O_j^+(s) >
 
 for operators O^+ that are linear combinations of ordered products of fields c, c^+ (both spins) on a window of
-orbitals, and the one-point functions <O(t)>, <O^+(t)>. ppp_wick.py does the same for two fields; this module
+orbitals, the one-point functions <O(t)>, <O^+(t)>, and three-point functions <O_i(s + T) X(s + tau) O_j^+(s)> with a
+one-body insertion X between bosonic operators (correlator3: transition matrix elements). ppp_wick.py does the same for two fields; this module
 reproduces it and extends it to any number of fields (one-body, excitons, pairs, trions, triplet pairs, charged
 sectors). Every formula is checked against exact Fock-space traces in test_ppp_wickn.py.
 
@@ -389,9 +390,132 @@ def correlator(plan, F, B, E, sources, average=True, chunk=4096):
 
 def expectation(ops, E):
     """(<O_i(t)>, <O_i^+(t)>) averaged over all time slices t, from E[t] = V^+ G(t, t) V; shape (2, n)"""
+    return one_point(ops, E).mean(axis=-1)
+
+
+def disconnected_shift(a, b, sources):
+    """D_all - D_src, (n_i, n_j, Nt), of one configuration, from its one-point functions a[i, t] = <O_i(t)> and
+    b[j, t] = <O_j^+(t)> (one_point). correlator() contains the fully disconnected part <O_i(s + tau)><O_j^+(s)> averaged
+    over the source slices s (D_src); adding this shift replaces it by its average over all time slices t (D_all):
+    the same expectation (time translation), less noise. Only bosonic operators have one-point functions, so no wrap
+    sign enters. The connected part keeps its source average."""
+    Nt = a.shape[1]
+    tt = (np.arange(Nt)[:, None] + np.arange(Nt)[None, :]) % Nt          # [tau, t] -> t + tau
+    d_all = np.einsum("iut,jt->iju", a[:, tt], b) / Nt
+    src = np.asarray(sources)
+    ts = (np.arange(Nt)[:, None] + src[None, :]) % Nt                     # [tau, k] -> s_k + tau
+    d_src = np.einsum("iuk,jk->iju", a[:, ts], b[:, src]) / len(src)
+    return d_all - d_src
+
+
+# --- three-point functions with a one-body insertion ----------------------------------------------------------------
+# C3[i, x, j, T, tau] = 1/n_src sum_s <O_i(s + T) X_x(s + tau) O_j^+(s)>, 0 < tau < T, for bosonic operators O (given
+# as for Plan) and one-body insertions X = sum_sigma sum_ab x_ab c^+_{a sigma} c_{b sigma} + const on the window.
+# Per configuration Wick's theorem splits it into (i) the loop of X, <X(s + tau)> times the 2-point contraction, and
+# (ii) the 2-point contractions with one line G(p, q) replaced by G(p, ins) x G(ins, q), i.e. d/dl of the 2-point
+# determinants under G -> G + l G(., ins) x G(ins, .) (exact: a sum over columns of determinants). So the 2-point plan
+# is reused and the m^2 terms of X never multiply the terms of the operators. The blocks between the three times come
+# from the stored source blocks when the sink time s + T is itself a source slice (evenly spaced sources: T a multiple
+# of their spacing): G(sink, ins) = B[k', ins - s_k'], G(ins, sink) = F[k', ins - s_k'] for s_k' = s + T.
+
+
+def sink_sources(sources, Nt, Ts):
+    """k'[k, iT]: index of the source slice s_k + T (mod Nt); raises if it is not a source slice"""
+    src = [int(x) % Nt for x in sources]
+    kp = np.empty((len(src), len(Ts)), np.int64)
+    for k, s in enumerate(src):
+        for iT, T in enumerate(Ts):
+            t = (s + int(T)) % Nt
+            if t not in src:
+                raise ValueError(f"sink time {s} + {T} is not a source slice: T must be a multiple of the source spacing")
+            kp[k, iT] = src.index(t)
+    return kp
+
+
+def _det_derivative(M, D):
+    """d/dl det(M + l D) at l = 0 over the last two axes: the sum over columns j of det(M with column j from D)"""
+    out = 0
+    for j in range(M.shape[-1]):
+        Mj = M.copy()
+        Mj[..., :, j] = D[..., :, j]
+        out = out + batched_det(Mj)
+    return out
+
+
+def _gather3(Z, blk, sl):
+    """contraction matrices (P, n_src, nT, ntau, k, k) of one spin block of the term pairs sl, or None if k = 0"""
+    types, a, b = (x[sl] for x in blk)
+    if types.shape[1] == 0:
+        return None
+    return np.moveaxis(Z[types, a, b], (1, 2), (-2, -1))
+
+
+def correlator3(plan, F, B, E, sources, Ts, xs, consts=None, average=True, chunk=128):
+    """C3[i, x, j, iT, tau] = <O_i(s + T) X_x(s + tau) O_j^+(s)> averaged over the sources s (average=True; else with
+    a source axis after j), shape (n_i, n_x, n_j, len(Ts), max(Ts) + 1), zero unless 0 < tau < T. plan = Plan(sinks,
+    sources) of bosonic operators; xs[x] (m, m): X_x = sum_sigma sum_ab xs[x][a, b] c^+_a c_b + consts[x]."""
+    n_src, Nt, m, _ = F.shape
+    if np.any(plan.parity != 0):
+        raise ValueError("three-point functions need bosonic operators")
+    if not (np.isfinite(F).all() and np.isfinite(B).all() and np.isfinite(E).all()):
+        raise ValueError("non-finite propagator blocks")
+    Ts = [int(T) for T in Ts]
+    kp = sink_sources(sources, Nt, Ts)
+    src = np.asarray(sources) % Nt
+    nT, ntau = len(Ts), max(Ts) + 1
+    tau, Tarr = np.arange(ntau), np.array(Ts)
+    I = np.eye(m)
+    shape = (n_src, nT, ntau, m, m)
+    # 2-point blocks at (k, T): sink s_k + T, source s_k (entry types as in _term_pair)
+    k_idx = np.arange(n_src)[:, None]
+    F_T, B_T = F[k_idx, Tarr[None, :]], B[k_idx, Tarr[None, :]]           # (n_src, nT, m, m)
+    E_snk = E[src[kp]]
+    E_src = np.broadcast_to(E[src][:, None], F_T.shape)
+    Z2 = np.stack([F_T, B_T, E_snk, E_snk - I, E_src, E_src - I])          # (6, n_src, nT, m, m)
+    Z2 = np.ascontiguousarray(np.moveaxis(np.broadcast_to(Z2[:, :, :, None], (6,) + shape), (4, 5), (1, 2)))
+    # blocks to and from the insertion at (k, T, tau)
+    u = (tau[None, :] - Tarr[:, None]) % Nt                                 # ins - sink (nT, ntau)
+    G_snk_ins = B[kp[:, :, None], u[None]]                                  # (n_src, nT, ntau, m, m)
+    G_ins_snk = F[kp[:, :, None], u[None]]
+    G_ins_src = np.broadcast_to(F[:, None, :ntau], shape)
+    G_src_ins = np.broadcast_to(B[:, None, :ntau], shape)
+    E_ins = E[(src[:, None] + tau[None, :]) % Nt]                           # (n_src, ntau, m, m)
+    valid = (tau[None, :] > 0) & (tau[None, :] < Tarr[:, None])             # (nT, ntau)
+    consts = np.zeros(len(xs)) if consts is None else np.asarray(consts, complex)
+    out = np.zeros((plan.n_i * plan.n_j, len(xs), n_src, nT, ntau), complex)
+    for x, X in enumerate(xs):
+        X = np.asarray(X)
+        # loop: <X> = 2 sum_ab x_ab <c^+_a c_b> + const, <c^+_a c_b> = delta_ab - E[b, a]
+        loop = 2 * (np.trace(X) - np.einsum("ab,kuba->ku", X, E_ins)) + consts[x]           # (n_src, ntau)
+        loop = loop[:, None, :]
+        d_ss = G_snk_ins @ X @ G_ins_src
+        d_rr = G_src_ins @ X @ G_ins_snk
+        d_s = G_snk_ins @ X @ G_ins_snk
+        d_r = G_src_ins @ X @ G_ins_src
+        Zd = np.ascontiguousarray(np.moveaxis(np.stack([d_ss, d_rr, d_s, d_s, d_r, d_r]), (4, 5), (1, 2)))
+        for ks, (coef, idx, up, down) in plan.groups.items():
+            for lo in range(0, len(coef), chunk):
+                sl = slice(lo, lo + chunk)
+                Mu, Md = _gather3(Z2, up, sl), _gather3(Z2, down, sl)
+                du = 1.0 if Mu is None else batched_det(Mu)
+                dd = 1.0 if Md is None else batched_det(Md)
+                val = loop * du * dd
+                if Mu is not None:
+                    val = val + _det_derivative(Mu, _gather3(Zd, up, sl)) * dd
+                if Md is not None:
+                    val = val + du * _det_derivative(Md, _gather3(Zd, down, sl))
+                val = np.broadcast_to(val, (len(coef[sl]), n_src, nT, ntau))
+                np.add.at(out[:, x], idx[sl], coef[sl, None, None, None] * val)
+    out = np.where(valid[None, None, None], out, 0)
+    out = np.moveaxis(out.reshape(plan.n_i, plan.n_j, len(xs), n_src, nT, ntau), 2, 1)   # (i, x, j, k, T, tau)
+    return out.mean(axis=3) if average else out
+
+
+def one_point(ops, E):
+    """(<O_i(t)>, <O_i^+(t)>) on every time slice t, from E[t] = V^+ G(t, t) V; shape (2, n, Nt)"""
     Nt, m, _ = E.shape
     I = np.eye(m)
-    res = np.zeros((2, len(ops)), complex)
+    res = np.zeros((2, len(ops), Nt), complex)
     for i, op in enumerate(ops):
         for row, o in enumerate((op.dagger(), op)):
             total = np.zeros(Nt, complex)
@@ -406,7 +530,7 @@ def expectation(ops, E):
                     if types.shape[0]:
                         val = val * batched_det(np.moveaxis(Z[types - 2, :, a, b], 2, 0))
                 total += val
-            res[row, i] = total.mean()
+            res[row, i] = total
     return res
 
 
@@ -414,6 +538,9 @@ def expectation(ops, E):
 # An operator set (input of ppp_reduce_wick.py) is an h5 file:
 #   attrs: version, m (window size)
 #   window/eigenvectors          (Nx, m), optional: checked against <name>/Meta/propagator/eigenbasis/eigenvectors
+#   adapted_basis                (m, m), optional (ppp_opset.adapted_window): the operators are written in the orbitals
+#                                (measured window) @ U, which window/eigenvectors then holds; ppp_reduce_wick.py
+#                                rotates the measured propagator blocks to them (U^+ G U)
 #   sectors/<name>/labels        (n,) operator labels; charge, twoS, twoM (n,) quantum numbers (twoS = -1: unknown)
 #   sectors/<name>/op<i>/coef    (T,) complex;  sectors/<name>/op<i>/fields  (T, L, 3) int (dag, spin, orbital)
 # The correlator matrix of a sector pairs every operator with every other; the operators of a sector should share
@@ -443,6 +570,19 @@ def save_operator_set(path, sectors, m, V=None):
                     raise ValueError(f"{name}/{i}: orbital index outside the window of {m}")
                 g[f"op{i}/coef"] = np.array([c for c, _ in op.terms], complex)
                 g[f"op{i}/fields"] = np.array([f_ for _, f_ in op.terms], np.int64).reshape(len(op.terms), lengths.pop(), 3)
+
+
+def load_adapted_basis(path):
+    """U of an operator set written in symmetry-adapted orbitals (see the file format above), or None"""
+    import h5py
+    with h5py.File(path, "r") as f:
+        return f["adapted_basis"][()] if "adapted_basis" in f else None
+
+
+def rotate_blocks(U, *blocks):
+    """U^+ X U on the last two (window) axes of each block: propagators in the orbitals (window) @ U"""
+    Uh = np.conj(U).T
+    return tuple(Uh @ X @ U for X in blocks)
 
 
 def load_operator_set(path):

@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Three-point functions with a one-body insertion, for transition matrix elements <a|X|b> between the states of two
+channels (e.g. the dark 2^1Ag and the bright 1^1Bu of a polyene).
+
+    python ppp_reduce_three.py chain.yml --ops opset.h5 --sink SECTOR --source SECTOR --T 1 1.5 2 2.5 3
+                               [--dipole] [--site-operator NAME=A.npy ...] [--h5 chain.h5] [--stage1 reduced.h5]
+                               [-o three.h5] [--bin 1] [--max-configs N] [--overwrite]
+
+Input as for ppp_reduce_wick.py: eigenbasis propagators of every configuration (Executables/Hubbard/propagator),
+weights from --stage1 or, for a bridge-link run on a complete window, from the equal-time blocks.
+--sink, --source: sectors of the operator set (bosonic operators); the source creates the state b at time s, the sink
+  annihilates a at s + T.
+--T: source-sink separations in 1/kappa. The propagator from the sink to the insertion comes from the blocks of the
+  source slice s + T, so every T must be a multiple of the source spacing (Number Time Sources dividing Nt).
+Insertions, given in the site basis and written on the orbitals of the set (window V, times adapted_basis U):
+  --dipole: the components of sum_i r_i (n_i - 1) whose positions spread (positions centred), named dipole_x, _y,
+      _z, in the units of the yml positions (attrs length_unit_angstrom when the ensemble records it)
+  --site-operator NAME=A.npy: X = sum_sigma sum_xy A[x, y] c^+_{x sigma} c_{y sigma} for an (Nx, Nx) matrix A
+  Both need a complete window (m = Nx). On a partial window the projection drops the terms that move an electron
+  across its edge, so the result would belong to another operator.
+
+Per configuration (ppp_wickn.correlator3, checked against exact Fock-space traces in test_ppp_wickn.py f):
+  correlator[i, x, j, iT, tau] = 1/n_src sum_s <O_i(s + T) X_x(s + tau) O_j^+(s)>, 0 < tau < T (zero elsewhere), the
+      full three-point function (disconnected parts included)
+  insertion_source[x, j, iT, tau] = 1/n_src sum_s <X_x(s + tau) O_j^+(s)>: for a sink with the quantum numbers of the
+      vacuum, the vacuum term of the correlator is <O_i> times this (subtract the product of ensemble means)
+  sink_expectation[i] = <O_i>, source_expectation[j] = <O_j^+>, insertion_expectation[x] = <X_x>, all time slices
+
+Output (h5py; bins of --bin consecutive configurations, every value times the weight, as in the Wick files):
+  attrs: stage = "three", VERSION, name, Nt, Nx, beta, delta, mu, sources, m, bin, n_bins, n_configs, sink, source,
+         T (slices), T_kappa, ops_file, input_h5, weights_from, input_yml_text, created (length_unit_angstrom)
+  weights (b,), config/first_id (b,)
+  insertions/names, insertions/site (n_x, Nx, Nx), insertions/window (n_x, m, m), insertions/const (n_x,)
+  sink/labels, source/labels
+  correlator (b, n_i, n_x, n_j, nT, Tmax + 1), insertion_source (b, n_x, n_j, nT, Tmax + 1)
+  sink_expectation (b, n_i), source_expectation (b, n_j), insertion_expectation (b, n_x)
+The two-point functions of the same configurations come from ppp_reduce_wick.py --sectors SINK,SOURCE (same --bin).
+"""
+
+import argparse
+import datetime
+import os
+import sys
+import time
+
+import h5py
+import numpy as np
+import yaml
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ppp_analysis as pa  # noqa: E402
+import ppp_reduce as r1  # noqa: E402
+import ppp_reduce_wick as rw  # noqa: E402
+import ppp_wickn as wn  # noqa: E402
+
+VERSION = 1
+
+
+def site_insertions(pos, dipole, extra, Nx):
+    """[(name, A (Nx, Nx), const)]: dipole components sum_i r_i (n_i - 1) and site operators sum A_xy c^+_x c_y"""
+    out = []
+    if dipole:
+        r = pos - pos.mean(axis=0)
+        for k, axis in enumerate("xyz"[:r.shape[1]]):
+            if np.ptp(r[:, k]) > 1e-9:
+                out.append((f"dipole_{axis}", np.diag(r[:, k]), -float(np.sum(r[:, k]))))
+    for spec in extra:
+        name, path = spec.split("=", 1)
+        A = np.load(path)
+        if A.shape != (Nx, Nx):
+            raise SystemExit(f"{path}: shape {A.shape}, expected ({Nx}, {Nx})")
+        out.append((name, A, 0.0))
+    if not out:
+        raise SystemExit("no insertion: give --dipole and/or --site-operator")
+    return out
+
+
+def insertion_expectation(xs, consts, E):
+    """<X_x> averaged over all time slices from E[t] = <c c^+> on the window: 2 sum_ab x_ab (delta_ab - E[b, a]) + c"""
+    return np.array([2 * (np.trace(X) - np.einsum("ab,tba->t", X, E).mean()) + c for X, c in zip(xs, consts)])
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("yml")
+    p.add_argument("--ops", required=True)
+    p.add_argument("--sink", required=True, help="sector of the sink operators (the state a of <a|X|b>)")
+    p.add_argument("--source", required=True, help="sector of the source operators (the state b)")
+    p.add_argument("--T", type=float, nargs="+", required=True, help="source-sink separations in 1/kappa")
+    p.add_argument("--dipole", action="store_true")
+    p.add_argument("--site-operator", action="append", default=[], metavar="NAME=A.npy")
+    p.add_argument("--h5")
+    p.add_argument("--stage1")
+    p.add_argument("-o", "--output")
+    p.add_argument("--bin", type=int, default=1)
+    p.add_argument("--max-configs", type=int, default=0)
+    p.add_argument("--overwrite", action="store_true")
+    args = p.parse_args(argv)
+
+    with open(args.yml) as fh:
+        yml_text = fh.read()
+    yml = yaml.safe_load(yml_text)
+    sysyml = yml["system"]
+    name, Nt, beta, Nx = sysyml["name"], int(sysyml["Nt"]), float(sysyml["beta"]), int(sysyml["nions"])
+    delta = beta / Nt
+    h5in = args.h5 or yml["fileIO"]["h5file"]
+    out = args.output or os.path.join("three", os.path.basename(h5in))
+    if os.path.exists(out) and not args.overwrite:
+        raise SystemExit(f"{out} exists (use --overwrite)")
+    Ts = []
+    for T in args.T:
+        n = int(round(T / delta))
+        if abs(n * delta - T) > 1e-9 or n < 2:
+            raise SystemExit(f"T = {T} is not a whole number (>= 2) of slices of delta = {delta}")
+        Ts.append(n)
+
+    sectors, m, Vops = wn.load_operator_set(args.ops)
+    for s in (args.sink, args.source):
+        if s not in sectors:
+            raise SystemExit(f"sector {s} is not in {args.ops}")
+    U = wn.load_adapted_basis(args.ops)
+    sink_labels, sink_ops, _ = sectors[args.sink]
+    src_labels, src_ops, _ = sectors[args.source]
+    plan = wn.Plan(sink_ops, src_ops)
+    plan_vac = wn.Plan([wn.Operator([(1.0, ())])], src_ops)
+    print(f"sink {args.sink}: {len(sink_ops)} operators; source {args.source}: {len(src_ops)}; "
+          f"{plan.n_term_pairs()} term pairs")
+
+    with h5py.File(h5in, "r") as fin:
+        chain = fin[f"{name}/markovChain"]
+        ids = sorted(int(k) for k in chain.keys() if k.isdigit() and f"{k}/propagator/eigenbasis/particle" in chain)
+        if not ids:
+            raise SystemExit(f"no configuration with propagator/eigenbasis/particle in {h5in}")
+        if args.max_configs:
+            ids = ids[:args.max_configs]
+        V = r1.read_tensor(fin[f"{name}/Meta/propagator/eigenbasis/eigenvectors"])
+        if V.shape != (Nx, m):
+            raise SystemExit(f"the window of {h5in} is {V.shape}, the operator set has {m} orbitals")
+        W = V if U is None else V @ U
+        if Vops is not None and not np.allclose(W, Vops, atol=1e-10):
+            raise SystemExit("the operator set was built on another window than the measured one")
+        if m != Nx:
+            raise SystemExit(f"the window has {m} of {Nx} orbitals: a one-body insertion needs the complete window "
+                             "(measure the propagators with eigenvalueIndices: all)")
+        wfrom, bridge_set = rw.weight_source(args, yml, fin, name, V)
+        sources = r1.sources_of(chain[f"{ids[0]}/propagator/eigenbasis/particle"])
+        lu = f"{name}/Meta/PPP/lengthUnit"
+        length_unit = float(fin[lu][()]) if lu in fin else None
+    wn.sink_sources(sources, Nt, Ts)                       # every sink time must be a source slice
+
+    pos = np.array(sysyml["positions"], float)
+    ins = site_insertions(pos, args.dipole, args.site_operator, Nx)
+    xs = [np.conj(W).T @ A @ W for _, A, _ in ins]
+    consts = [c for _, _, c in ins]
+    print("insertions: " + ", ".join(n for n, _, _ in ins) + f"; T = {Ts} slices; sources {sources}")
+
+    w_cfg = None
+    if wfrom == "stage1":
+        st1 = pa.Chain(args.stage1)
+        w_all = pa.config_weights(st1)
+        if w_all is not None:
+            where = {int(i): k for k, i in enumerate(st1.ids)}
+            w_cfg = {i: w_all[where[i]] for i in ids}
+
+    B = max(1, args.bin)
+    nb = len(ids) // B
+    ids = ids[:nb * B]
+    n_i, n_j, n_x, nT, ntau = len(sink_ops), len(src_ops), len(ins), len(Ts), max(Ts) + 1
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    tmp = out + ".tmp"
+    t_start = last = time.time()
+    with h5py.File(h5in, "r") as fin, h5py.File(tmp, "w") as fo:
+        a = fo.attrs
+        a.update(dict(stage="three", VERSION=VERSION, name=name, Nt=Nt, Nx=Nx, beta=beta, delta=delta,
+                      mu=float(sysyml.get("mu", 0.0)), sources=np.array(sources), m=m, bin=B, n_bins=nb,
+                      n_configs=nb * B, sink=args.sink, source=args.source, T=np.array(Ts),
+                      T_kappa=np.array(Ts) * delta, ops_file=os.path.abspath(args.ops), input_h5=os.path.abspath(h5in),
+                      weights_from=wfrom, input_yml_text=yml_text,
+                      created=datetime.datetime.now().isoformat(timespec="seconds")))
+        if length_unit is not None:
+            a["length_unit_angstrom"] = length_unit
+        fo["insertions/names"] = np.array([n for n, _, _ in ins], dtype=h5py.string_dtype())
+        fo["insertions/site"] = np.array([A for _, A, _ in ins])
+        fo["insertions/window"] = np.array(xs)
+        fo["insertions/const"] = np.array(consts)
+        fo["sink/labels"] = np.array(sink_labels, dtype=h5py.string_dtype())
+        fo["source/labels"] = np.array(src_labels, dtype=h5py.string_dtype())
+        dtype_w = complex if (w_cfg is not None and np.iscomplexobj(next(iter(w_cfg.values())))) else float
+        d = dict(weights=fo.create_dataset("weights", (nb,), dtype_w),
+                 first=fo.create_dataset("config/first_id", (nb,), np.int64),
+                 C3=fo.create_dataset("correlator", (nb, n_i, n_x, n_j, nT, ntau), complex),
+                 XO=fo.create_dataset("insertion_source", (nb, n_x, n_j, nT, ntau), complex),
+                 oi=fo.create_dataset("sink_expectation", (nb, n_i), complex),
+                 oj=fo.create_dataset("source_expectation", (nb, n_j), complex),
+                 ox=fo.create_dataset("insertion_expectation", (nb, n_x), complex))
+        chain = fin[f"{name}/markovChain"]
+        for b in range(nb):
+            acc = dict(C3=0.0, XO=0.0, oi=0.0, oj=0.0, ox=0.0)
+            wsum = 0.0
+            for i in ids[b * B:(b + 1) * B]:
+                F, Bk, E = rw.blocks(chain[f"{i}/propagator/eigenbasis/particle"], sources, Nt)
+                if wfrom == "window":
+                    w = rw.window_bridge_weight(E, V, *bridge_set)
+                else:
+                    w = 1.0 if w_cfg is None else w_cfg[i]
+                if U is not None:
+                    F, Bk, E = wn.rotate_blocks(U, F, Bk, E)
+                wsum = wsum + w
+                acc["C3"] = acc["C3"] + w * wn.correlator3(plan, F, Bk, E, sources, Ts, xs, consts)
+                acc["XO"] = acc["XO"] + w * wn.correlator3(plan_vac, F, Bk, E, sources, Ts, xs, consts)[0]
+                acc["oi"] = acc["oi"] + w * wn.one_point(sink_ops, E)[0].mean(axis=-1)
+                acc["oj"] = acc["oj"] + w * wn.one_point(src_ops, E)[1].mean(axis=-1)
+                acc["ox"] = acc["ox"] + w * insertion_expectation(xs, consts, E)
+            d["weights"][b] = wsum / B
+            d["first"][b] = ids[b * B]
+            for k in ("C3", "XO", "oi", "oj", "ox"):
+                d[k][b] = acc[k] / B
+            if time.time() - last > 60 or b == nb - 1:
+                last = time.time()
+                print(f"  bin {b + 1}/{nb} ({(b + 1) * B} configurations, {time.time() - t_start:.0f} s)", flush=True)
+    os.replace(tmp, out)
+    print(f"wrote {out}: {nb} bins of {B}, {n_i} x {n_x} x {n_j} three-point functions, T = {Ts} slices")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
