@@ -443,6 +443,11 @@ def self_check(tube, V, bl, verbose=True, out=None):
 
 
 # ==================================================================== output
+def _level(name, shift):
+    """HOMO-1, LUMO+2, ... (shift 0: the name itself)"""
+    return name if shift == 0 else f"{name}{shift:+d}"
+
+
 def yml_text(tube, args, V, info):
     U = args.U / args.hopping_energy
     acc, Nx = tube.acc, tube.Nx
@@ -542,7 +547,8 @@ def yml_text(tube, args, V, info):
         "measurements:                     # Executables/Hubbard/propagator",
         "  basis: charge                   # PPP ensembles exist only in the charge basis",
         f"  type: eigenbasis                # never spatial for tubes: (Nt, Nx, Nx) arrays, ~{gb:.2g} GB/configuration",
-        "  fermiWindow: {below: 1, above: 0}   # hopping eigenvectors HOMO-1 .. LUMO with their degenerate partners",
+        f"  fermiWindow: {{below: {args.window[0]}, above: {args.window[1]}}}   # hopping eigenvectors "
+        f"{_level('HOMO', -args.window[0])} .. {_level('LUMO', args.window[1])} with their degenerate partners",
         f"  Number Time Sources: {args.time_sources}",
     ]
     if args.measure_every > 1:
@@ -637,6 +643,9 @@ def parser():
     p.add_argument("--force-scan", choices=("tree", "blocked"), default="blocked")
     p.add_argument("--block-size", type=int, default=None, help="force block size (default: HubbardExp::defaultBlockSize in NSL)")
     p.add_argument("--time-sources", type=int, default=4)
+    p.add_argument("--window", type=int, nargs=2, default=[1, 0], metavar=("BELOW", "ABOVE"),
+                   help="measurements: fermiWindow levels below HOMO and above LUMO (default 1 0: HOMO-1 .. LUMO; "
+                        "1 1 adds LUMO+1, needed for zero-momentum pairs beyond the band edge on tubes of 2+ cells)")
     p.add_argument("--measure-every", type=int, default=1, help="measurements: every N (default 1: every configuration)")
     p.add_argument("--bridge", action="store_true", help="multi-slice bridge link")
     p.add_argument("--bridge-theta", type=float, default=0.9 * math.pi,
