@@ -3,11 +3,12 @@
 channels (e.g. the dark 2^1Ag and the bright 1^1Bu of a polyene).
 
     python ppp_reduce_three.py chain.yml --ops opset.h5 --sink SECTOR --source SECTOR --T 1 1.5 2 2.5 3
-                               [--dipole] [--site-operator NAME=A.npy ...] [--h5 chain.h5] [--stage1 reduced.h5]
+                               [--dipole] [--site-operator NAME=A.npy ...] [--h5 chain.h5] [--stage1 reduced.h5 | --weights w.npz]
                                [-o three.h5] [--bin 1] [--max-configs N] [--overwrite]
 
 Input as for ppp_reduce_wick.py: eigenbasis propagators of every configuration (Executables/Hubbard/propagator),
-weights from --stage1 or, for a bridge-link run on a complete window, from the equal-time blocks.
+weights from --stage1 or --weights, or, for a bridge-link run, from the ensemble file (ppp_reduce_wick.weight_source:
+diag(invM[t,t]) if measured, else the equal-time blocks of the complete window).
 --sink, --source: sectors of the operator set (bosonic operators); the source creates the state b at time s, the sink
   annihilates a at s + T.
 --T: source-sink separations in 1/kappa. The propagator from the sink to the insertion comes from the blocks of the
@@ -48,7 +49,6 @@ import numpy as np
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import ppp_analysis as pa  # noqa: E402
 import ppp_reduce as r1  # noqa: E402
 import ppp_reduce_wick as rw  # noqa: E402
 import ppp_wickn as wn  # noqa: E402
@@ -90,7 +90,9 @@ def main(argv=None):
     p.add_argument("--dipole", action="store_true")
     p.add_argument("--site-operator", action="append", default=[], metavar="NAME=A.npy")
     p.add_argument("--h5")
-    p.add_argument("--stage1")
+    wg = p.add_mutually_exclusive_group()
+    wg.add_argument("--stage1", help="stage-1 file of the same chain (per-configuration weights)")
+    wg.add_argument("--weights", help="npz with arrays ids and weight (per-configuration weights)")
     p.add_argument("-o", "--output")
     p.add_argument("--bin", type=int, default=1)
     p.add_argument("--max-configs", type=int, default=0)
@@ -142,8 +144,9 @@ def main(argv=None):
         if m != Nx:
             raise SystemExit(f"the window has {m} of {Nx} orbitals: a one-body insertion needs the complete window "
                              "(measure the propagators with eigenvalueIndices: all)")
-        wfrom, bridge_set = rw.weight_source(args, yml, fin, name, V)
-        sources = r1.sources_of(chain[f"{ids[0]}/propagator/eigenbasis/particle"])
+        probe = chain[f"{ids[0]}/propagator/eigenbasis/particle"]
+        wfrom, bridge_set = rw.weight_source(args, yml, fin, name, V, probe)
+        sources = r1.sources_of(probe)
         lu = f"{name}/Meta/PPP/lengthUnit"
         length_unit = float(fin[lu][()]) if lu in fin else None
     wn.sink_sources(sources, Nt, Ts)                       # every sink time must be a source slice
@@ -154,13 +157,7 @@ def main(argv=None):
     consts = [c for _, _, c in ins]
     print("insertions: " + ", ".join(n for n, _, _ in ins) + f"; T = {Ts} slices; sources {sources}")
 
-    w_cfg = None
-    if wfrom == "stage1":
-        st1 = pa.Chain(args.stage1)
-        w_all = pa.config_weights(st1)
-        if w_all is not None:
-            where = {int(i): k for k, i in enumerate(st1.ids)}
-            w_cfg = {i: w_all[where[i]] for i in ids}
+    w_cfg = rw.load_weights(wfrom, args, ids)
 
     B = max(1, args.bin)
     nb = len(ids) // B
@@ -198,11 +195,9 @@ def main(argv=None):
             acc = dict(C3=0.0, XO=0.0, oi=0.0, oj=0.0, ox=0.0)
             wsum = 0.0
             for i in ids[b * B:(b + 1) * B]:
-                F, Bk, E = rw.blocks(chain[f"{i}/propagator/eigenbasis/particle"], sources, Nt)
-                if wfrom == "window":
-                    w = rw.window_bridge_weight(E, V, *bridge_set)
-                else:
-                    w = 1.0 if w_cfg is None else w_cfg[i]
+                g = chain[f"{i}/propagator/eigenbasis/particle"]
+                F, Bk, E = rw.blocks(g, sources, Nt)
+                w = rw.config_weight(wfrom, bridge_set, w_cfg, i, g, E, V)
                 if U is not None:
                     F, Bk, E = wn.rotate_blocks(U, F, Bk, E)
                 wsum = wsum + w

@@ -111,6 +111,12 @@ class FermionPropagator: public Measurement {
      *    <basenode>/<base>/propagator/eigenbasis/<species>/invM[t,<s>]   (Nt, m, m)
      *  with entry (t, i, j) = <v_i | invM(t) | v_j>, likewise invM[<s>,t] and invM[t,t], and
      *    <basenode>/<base>/propagator/eigenbasis/<species>/Q = 1/Nt sum_t Tr invM[t,t].
+     *  Also, unprojected, the site-basis diagonal of the equal-time propagator,
+     *    <basenode>/<base>/propagator/eigenbasis/<species>/diag(invM[t,t])   (Nt, Nx)
+     *  with entry (t, x) = invM(t, t)_xx: the densities n = 1 - G_xx(t, t) that give the bridge-link
+     *  weight 1/Lambda of the configuration (ppp_reduce.bridge_lambda) also when the window is partial.
+     *  It is a separate component: a run on configurations measured before it was written adds it
+     *  and keeps the rest.
      *  The selection and the vectors are recorded in <basenode>/Meta/propagator/eigenbasis and
      *  reused on later runs (PropagatorTools::recordEigenbasis).
      */
@@ -210,6 +216,15 @@ class FermionPropagator: public Measurement {
             return false;
         }
         return true;
+    }
+
+    //! Writes the site-basis diagonal of corr_ = invM[t,t], (Nt, Nx), at node; nothing if it has a
+    //! non-finite entry
+    void writeSiteDiagonal_(const std::string & node){
+        NSL::Stop::WriteGuard writing;
+        NSL::Tensor<Type> out(torch::diagonal(static_cast<torch::Tensor>(corr_), 0, -2, -1).contiguous());
+        PropagatorTools::requireFinite(out, std::string(basenode_) + node);
+        this->h5_.write(out, std::string(basenode_) + node);
     }
 
     //! The wall sources of the momentum projection: each source of params["wallSources"]
@@ -474,16 +489,20 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
             component(fmt::format("invM[t,{}]", tsrc), [&](){ measureColumn(tsrc); });
             component(fmt::format("invM[{},t]", tsrc), [&](){ measureRow(tsrc); });
 
-            // the diagonal, and Q = 1/Nt sum_t Tr invM[t,t], use the products of source time 0
+            // the diagonal, and Q = 1/Nt sum_t Tr invM[t,t], use the products of source time 0; the eigenbasis
+            // block also keeps the site-basis diagonal of invM[t,t] (the bridge-link weights)
             if (tsrc == 0) {
                 const std::string nodeD = node_(block, free, cfgID, "invM[t,t]");
                 const std::string nodeQ = node_(block, free, cfgID, "Q");
-                const bool needD = !skip_(nodeD, leaves), needQ = !skip_(nodeQ);
-                kept += !needD + !needQ;
-                if ((needD || needQ) && !NSL::Stop::requested()) {
+                const std::string nodeS = node_(block, free, cfgID, "diag(invM[t,t])");
+                const bool site = block == "eigenbasis";
+                const bool needD = !skip_(nodeD, leaves), needQ = !skip_(nodeQ), needS = site && !skip_(nodeS);
+                kept += !needD + !needQ + (site && !needS);
+                if ((needD || needQ || needS) && !NSL::Stop::requested()) {
                     prepare();
                     measureDiagonal();
                     if (needD) { writeProjected_(PropagatorTools::projectAll(corr_, w), block, nodeD); }
+                    if (needS) { writeSiteDiagonal_(nodeS); }
                     if (needQ) {
                         Type Q = 0;
                         for (NSL::size_t t = 0; t < Nt; ++t) {

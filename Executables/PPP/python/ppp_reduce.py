@@ -358,7 +358,13 @@ def bridge_lambda(Gbb, theta):
     which vanishes up to rounding at mu = 0 on a bipartite lattice (a check of the conventions; relative, because
     |n| grows like 1/det near a zero of the determinant). Gbb (Nt, Nx, Nx), all equal-time propagators: the
     multi-slice bridge, the mean also over the time slices (bridge_block)."""
-    n = 1.0 - np.diagonal(Gbb, axis1=-2, axis2=-1)
+    return bridge_lambda_diagonal(np.diagonal(Gbb, axis1=-2, axis2=-1), theta)
+
+
+def bridge_lambda_diagonal(dbb, theta):
+    """bridge_lambda from the diagonal G_ii(b, b) only: dbb (Nx,) or (Nt, Nx), e.g. the site-basis diagonal
+    diag(invM[t,t]) written by the eigenbasis measurement"""
+    n = 1.0 - np.asarray(dbb)
     lam = 0.5 * np.mean(np.abs(1 + (np.exp(1j * theta) - 1) * n) ** 2 + np.abs(1 + (np.exp(-1j * theta) - 1) * n) ** 2)
     return float(lam), float(np.max(np.abs(n.real - 0.5) / np.maximum(1.0, np.abs(n))))
 

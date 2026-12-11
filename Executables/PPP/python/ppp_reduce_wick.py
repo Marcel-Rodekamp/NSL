@@ -13,15 +13,19 @@ Input
   --ops: an operator set (ppp_wickn.save_operator_set): sectors of operators on the same window. A set written in
   symmetry-adapted orbitals (adapted_basis U, from ppp_opset.py for windows with degenerate levels) gets the blocks
   rotated to those orbitals, U^+ G U, before the contractions.
-  --stage1: the stage-1 file of the same chain (ppp_reduce.py or measure_PPP); required for complex-action runs and
-  for bridge-link runs on a partial window, unless --weights is given. Its per-configuration weights
-  (ppp_analysis.config_weights: 1/Lambda, e^{-i Im S}) multiply every value before binning, exactly as in stages 1
-  and 2. Without it, a bridge-link run on a complete window (m = Nx, e.g. propagators re-measured in the eigenbasis
-  only) gets 1/Lambda from the equal-time blocks, G(t, t) = V E(t) V^+ in the site basis (window_bridge_weight; the
-  same Lambda as ppp_reduce.bridge_lambda).
+  --stage1: the stage-1 file of the same chain (ppp_reduce.py or measure_PPP); required for complex-action runs
+  unless --weights is given. Its per-configuration weights (ppp_analysis.config_weights: 1/Lambda, e^{-i Im S})
+  multiply every value before binning, exactly as in stages 1 and 2.
   --weights: instead of --stage1, an npz file with the arrays `ids` and `weight` (real or complex) per configuration,
-  e.g. 1/Lambda recomputed from the stored fields when the measurement has no stage-1 file and the window is partial
-  (window-only measurements of large lattices such as tubes). Every reduced configuration must be listed.
+  e.g. 1/Lambda recomputed from the stored fields. Every reduced configuration must be listed.
+  Without either, a bridge-link run (real action) gets 1/Lambda per configuration from the ensemble file, with the
+  same Lambda as ppp_reduce.bridge_lambda (weight_source):
+      "measured": from the site-basis diagonal diag(invM[t,t]) (Nt, Nx) of the equal-time propagator, written by
+                  the eigenbasis measurement next to the blocks; any window (measured_bridge_weight)
+      "window":   on a complete window (m = Nx) measured before that dataset existed, from the equal-time blocks,
+                  G(t, t) = V E(t) V^+ (window_bridge_weight)
+  A partial window measured before diag(invM[t,t]) existed: rerun the propagator measurement on the stored fields
+  (it adds only that dataset and keeps the rest), or give --stage1 or --weights.
   --sectors: only these sectors of the set (comma-separated names).
 
 Per configuration and sector (ppp_wickn.correlator, tested against exact Fock-space traces in test_ppp_wickn.py):
@@ -43,7 +47,7 @@ Per configuration and sector (ppp_wickn.correlator, tested against exact Fock-sp
 Output (plain h5py; b = bin of --bin consecutive configurations; bins of weight * value, as in stage 2):
   attrs                         stage = "wick", VERSION, name, Nt, Nx, beta, delta, mu, sources, m, bin, n_bins,
                                 n_configs, contact_terms = 1, wrap_sign = 1, ops_file, input_h5,
-                                disconnected ("all slices" or "sources"), weights_from ("stage1", "npz", "window", "none")
+                                disconnected ("all slices" or "sources"), weights_from ("stage1", "npz", "measured", "window", "none")
   weights                       (b,) bin averages of the weight (1 without bridge link and phase)
   config/first_id               (b,) first configuration id of every bin
   window/eigenvectors           (Nx, m) the measured window; adapted_basis (m, m) if the set has one
@@ -82,6 +86,9 @@ def blocks(group, sources, Nt):
     return F, B, r1.read_tensor(group["invM[t,t]"])
 
 
+SITE_DIAG = "diag(invM[t,t])"        # site-basis diagonal of the equal-time propagator (eigenbasis measurement)
+
+
 def window_bridge_weight(E, V, theta, slc):
     """1/Lambda of one configuration from its equal-time eigenbasis blocks E (Nt, m, m) on a complete window
     (V unitary, m = Nx): G(t, t) = V E(t) V^+ in the site basis, then ppp_reduce.bridge_lambda"""
@@ -90,14 +97,22 @@ def window_bridge_weight(E, V, theta, slc):
     return 1.0 / lam
 
 
-def weight_source(args, yml, fin, name, V):
-    """how the per-configuration weights are obtained: ("stage1", None), ("npz", None), ("window", (theta, slice)) or
-    ("none", None); raises SystemExit when none works"""
+def measured_bridge_weight(group, theta, slc):
+    """1/Lambda of one configuration from the site-basis diagonal of its equal-time propagator, diag(invM[t,t])
+    (Nt, Nx) in its eigenbasis group (written by the eigenbasis measurement; any window)"""
+    lam, _ = r1.bridge_lambda_diagonal(r1.bridge_block(r1.read_tensor(group[SITE_DIAG]), slc), theta)
+    return 1.0 / lam
+
+
+def weight_source(args, yml, fin, name, V, probe=None):
+    """how the per-configuration weights are obtained: ("stage1", None), ("npz", None), ("measured", (theta, slice)),
+    ("window", (theta, slice)) or ("none", None); raises SystemExit when none works. probe: the eigenbasis group of
+    the first configuration (particle species); "measured" if it has diag(invM[t,t])."""
     sysyml = yml["system"]
     complex_action = float(sysyml.get("mu", 0.0)) != 0.0 or float(sysyml.get("offset", 0.0)) != 0.0
     if args.stage1:
         return "stage1", None
-    if getattr(args, "weights", None):           # ppp_reduce_three has no --weights
+    if args.weights:
         return "npz", None
     bridge = f"{name}/Meta/bridge" in fin
     if complex_action:
@@ -106,9 +121,46 @@ def weight_source(args, yml, fin, name, V):
         return "none", None
     complete = V is not None and V.shape[0] == V.shape[1] and np.allclose(np.conj(V).T @ V, np.eye(V.shape[1]),
                                                                           atol=1e-10)
+    settings = r1.bridge_settings(yml, fin[f"{name}/Meta/bridge"])
+    if probe is not None and SITE_DIAG in probe:
+        return "measured", settings
     if not complete:
-        raise SystemExit("bridge-link run on a partial window: --stage1 or --weights is needed for the weights")
-    return "window", r1.bridge_settings(yml, fin[f"{name}/Meta/bridge"])
+        raise SystemExit(f"bridge-link run on a partial window measured without {SITE_DIAG}: rerun the propagator "
+                         "measurement on the stored fields (it adds only that dataset), or give --stage1 or --weights")
+    return "window", settings
+
+
+def load_weights(wfrom, args, ids):
+    """{id: weight} of every configuration in ids for the sources "stage1" and "npz"; None otherwise (weights
+    computed per configuration, config_weight) or for a stage-1 file without weights"""
+    if wfrom == "stage1":
+        st1 = pa.Chain(args.stage1)
+        w_all = pa.config_weights(st1)
+        if w_all is None:
+            return None
+        path, file_ids = args.stage1, st1.ids
+    elif wfrom == "npz":
+        with np.load(args.weights) as wf:
+            path, file_ids, w_all = args.weights, wf["ids"], wf["weight"]
+    else:
+        return None
+    pos = {int(i): k for k, i in enumerate(file_ids)}
+    missing = [i for i in ids if i not in pos]
+    if missing:
+        raise SystemExit(f"{len(missing)} configurations are missing in {path} (first {missing[0]})")
+    return {i: w_all[pos[i]] for i in ids}
+
+
+def config_weight(wfrom, bridge_set, w_cfg, cfg_id, group, E, V):
+    """the weight of configuration cfg_id: group its eigenbasis group (particle), E its equal-time blocks"""
+    if wfrom == "measured":
+        if SITE_DIAG not in group:
+            raise SystemExit(f"configuration {cfg_id} has no {SITE_DIAG} (measured before it was written?): rerun the "
+                             "propagator measurement on the stored fields, or give --stage1 or --weights")
+        return measured_bridge_weight(group, *bridge_set)
+    if wfrom == "window":
+        return window_bridge_weight(E, V, *bridge_set)
+    return 1.0 if w_cfg is None else w_cfg[cfg_id]
 
 
 def main(argv=None):
@@ -167,26 +219,10 @@ def main(argv=None):
             raise SystemExit(f"the window of {h5in} has {V.shape[1]} orbitals, the operator set {m}")
         if V is not None and Vops is not None and not np.allclose(V if U is None else V @ U, Vops, atol=1e-10):
             raise SystemExit("the operator set was built on another window than the measured one")
-        wfrom, bridge_set = weight_source(args, yml, fin, name, V)
-        sources = r1.sources_of(chain[f"{ids[0]}/propagator/eigenbasis/particle"])
-
-    w_cfg = None
-    if wfrom == "stage1":
-        st1 = pa.Chain(args.stage1)
-        w_all = pa.config_weights(st1)
-        if w_all is not None:
-            pos = {int(i): k for k, i in enumerate(st1.ids)}
-            missing = [i for i in ids if i not in pos]
-            if missing:
-                raise SystemExit(f"{len(missing)} configurations are missing in {args.stage1} (first {missing[0]})")
-            w_cfg = {i: w_all[pos[i]] for i in ids}
-    elif wfrom == "npz":
-        wf = np.load(args.weights)
-        pos = {int(i): k for k, i in enumerate(wf["ids"])}
-        missing = [i for i in ids if i not in pos]
-        if missing:
-            raise SystemExit(f"{len(missing)} configurations are missing in {args.weights} (first {missing[0]})")
-        w_cfg = {i: wf["weight"][pos[i]] for i in ids}
+        probe = chain[f"{ids[0]}/propagator/eigenbasis/particle"]
+        wfrom, bridge_set = weight_source(args, yml, fin, name, V, probe)
+        sources = r1.sources_of(probe)
+    w_cfg = load_weights(wfrom, args, ids)
 
     B = max(1, args.bin)
     nb = len(ids) // B
@@ -224,11 +260,9 @@ def main(argv=None):
             acc = {s: [0.0, 0.0, 0.0] for s in sectors}
             wsum = 0.0
             for i in ids[b * B:(b + 1) * B]:
-                F, Bk, E = blocks(chain[f"{i}/propagator/eigenbasis/particle"], sources, Nt)
-                if wfrom == "window":
-                    w = window_bridge_weight(E, V, *bridge_set)
-                else:
-                    w = 1.0 if w_cfg is None else w_cfg[i]
+                g = chain[f"{i}/propagator/eigenbasis/particle"]
+                F, Bk, E = blocks(g, sources, Nt)
+                w = config_weight(wfrom, bridge_set, w_cfg, i, g, E, V)
                 if U is not None:
                     F, Bk, E = wn.rotate_blocks(U, F, Bk, E)
                 wsum = wsum + w

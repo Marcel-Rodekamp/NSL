@@ -129,9 +129,11 @@ python python/ppp_geometry.py perylene --bridge --mode-flips 4 ...  # multi-slic
      also on the stored fields of an existing ensemble);
   2. build an operator set with the builders of `ppp_wickn` and `ppp_wickn.save_operator_set`;
   3. `python ppp_reduce_wick.py run.yml --ops ops.h5 --stage1 reduced/run.h5 --bin B` (stage-1 file for the
-     bridge-link and phase weights; `--weights w.npz` with arrays `ids`, `weight` instead, e.g. 1/Λ from the
-     stored fields of a partial-window run without a stage-1 file; neither is needed for a bridge-link run on a
-     complete window, where 1/Λ comes from the equal-time blocks);
+     bridge-link and phase weights; `--weights w.npz` with arrays `ids`, `weight` instead). A bridge-link run at
+     real action needs neither: the eigenbasis measurement also writes the site-basis diagonal
+     `diag(invM[t,t])` (Nt, Nx), and 1/Λ comes from it for any window (`weights_from = measured`); a complete
+     window measured before that dataset existed uses its equal-time blocks (`window`). For a partial window
+     measured earlier, rerun `propagator` on the stored fields: it adds only `diag(invM[t,t])`;
   4. `ppp_analysis.WickChain` and `wick_bins` give reweighted pseudo-bins for the GEVP;
      `python ppp_wick_spectrum.py run.yml --ops ops.h5 --wick wick/run_c*.h5` gives the GEVP energies of every
      sector, and `ppp_edcheck.py` the same against exact diagonalization (≤ 8 sites).

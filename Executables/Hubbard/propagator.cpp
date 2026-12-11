@@ -34,6 +34,8 @@
  *    <name>/<base>/propagator/spatial/<species>/invM[t,<s>]   invM[<s>,t]   invM[t,t]
  *    <name>/<base>/propagator/momentum/<species>/invM[t,<s>]/<kSink>-<kSrc>   ...,  Q
  *    <name>/<base>/propagator/eigenbasis/<species>/invM[t,<s>]   ...,  Q
+ *    <name>/<base>/propagator/eigenbasis/<species>/diag(invM[t,t])   site basis, (Nt, Nx); charge basis
+ *                                                  only: the densities of the bridge-link weight
  *    <name>/Meta/propagator/basis                  "charge" or "spin"
  *    <name>/Meta/propagator/momentum/wallSources   the sources kSink, kSrc refer to
  *    <name>/Meta/propagator/momentum/momenta       the labels, if given

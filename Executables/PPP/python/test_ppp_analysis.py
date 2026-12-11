@@ -262,6 +262,66 @@ def main(argv):
     check(res, "bridge_settings: yml defaults", abs(ppp_reduce.bridge_settings({"HMC": {"bridge": None}})[0] - np.pi / 2)
           + ppp_reduce.bridge_settings({"HMC": {"bridge": None}})[1] + (ppp_reduce.bridge_settings({"HMC": {}}) is not None), 1e-15)
 
+    # bridge weights of the Wick reductions (ppp_reduce_wick): from the measured site-basis diagonal diag(invM[t,t])
+    # = from the window blocks (complete window) = bridge_lambda of the full G(t, t); the choice of the source
+    import ppp_reduce_wick as rw
+    from types import SimpleNamespace
+    phi = rng.normal(0, 1.0, (Nt_b, Nx))
+    Ginv = np.linalg.inv(ppp_ed.fermion_matrix(Kc, phi, delta_b, "particle")).reshape(Nt_b, Nx, Nt_b, Nx)
+    Gtt = np.stack([Ginv[t, :, t, :] for t in range(Nt_b)])
+    Vc = np.linalg.eigh(Kc)[1].astype(complex)
+    E = np.conj(Vc).T @ Gtt @ Vc
+    yml_w = {"system": {"mu": 0.0}, "HMC": {"bridge": {"theta": theta, "slice": "all"}}}
+
+    def put(g, key, x):
+        g[key] = x.reshape(-1)
+        g[key].attrs["shape"] = x.shape
+
+    def source(fin, V, probe, mu=0.0, weights=None):
+        try:
+            y = dict(yml_w, system={"mu": mu})
+            return rw.weight_source(SimpleNamespace(stage1=None, weights=weights), y, fin, "t", V, probe)[0]
+        except SystemExit:
+            return "error"
+
+    with h5py.File("weights_test.h5", "w", driver="core", backing_store=False) as f:
+        f["t/Meta/bridge/theta"] = theta
+        f["t/Meta/bridge/slice"] = "all"
+        g, g0 = f.create_group("t/markovChain/0/particle"), f.create_group("t/markovChain/1/particle")
+        put(g, "diag(invM[t,t])", np.diagonal(Gtt, axis1=1, axis2=2).copy())
+        lam_ref = ppp_reduce.bridge_lambda(ppp_reduce.bridge_block(Gtt, ppp_reduce.ALL_SLICES), theta)[0]
+        sl = ("all", 5)
+        dev_w = max(max(abs(rw.measured_bridge_weight(g, theta, s) * ppp_reduce.bridge_lambda(
+                            ppp_reduce.bridge_block(Gtt, s), theta)[0] - 1),
+                        abs(rw.window_bridge_weight(E, Vc, theta, s) * ppp_reduce.bridge_lambda(
+                            ppp_reduce.bridge_block(Gtt, s), theta)[0] - 1)) for s in sl)
+        check(res, "Wick bridge weights: measured diag(invM[t,t]) = window blocks = bridge_lambda(G(t,t))", dev_w, 1e-12)
+        got = (source(f, Vc, g), source(f, Vc[:, 1:3], g), source(f, Vc, g0), source(f, Vc[:, 1:3], g0),
+               source(f, Vc[:, 1:3], g0, weights="w.npz"), source(f, Vc, g, mu=0.3), source({}, Vc, g0))
+        check(res, "Wick weight_source: measured (any window), window (complete), partial without diag an error, "
+              "npz, complex action an error, no bridge none",
+              float(got != ("measured", "measured", "window", "error", "npz", "error", "none")), 0.5)
+        w = rw.config_weight("measured", (theta, "all"), None, 0, g, None, None)
+        try:
+            rw.config_weight("measured", (theta, "all"), None, 1, g0, None, None)
+            missing_err = 1.0
+        except SystemExit:
+            missing_err = 0.0
+        check(res, "Wick config_weight: measured = 1/Lambda; a configuration without diag(invM[t,t]) is an error",
+              abs(w * lam_ref - 1) + missing_err, 1e-12)
+    with tempfile.TemporaryDirectory() as tmp:
+        npz = os.path.join(tmp, "w.npz")
+        np.savez(npz, ids=np.array([4, 0, 8]), weight=np.array([0.5, 0.25, 2.0]))
+        a = SimpleNamespace(stage1=None, weights=npz)
+        ok_map = rw.load_weights("npz", a, [0, 4, 8]) == {0: 0.25, 4: 0.5, 8: 2.0}
+        try:
+            rw.load_weights("npz", a, [0, 4, 12])
+            short = 1.0
+        except SystemExit:
+            short = 0.0
+        check(res, "Wick load_weights: npz by id; a missing configuration is an error",
+              float(not ok_map) + short + float(rw.load_weights("measured", a, [0]) is not None), 0.5)
+
     # bridge link in the accessors: fake weighted stage-1 and stage-2 files of two chains (Run-wide ratios)
     with tempfile.TemporaryDirectory() as tmp:
         nbins, Ntf, nx = 8, 4, 2
