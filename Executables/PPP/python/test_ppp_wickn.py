@@ -168,6 +168,8 @@ def operator_sets(m):
         "3-field trion X+ (S=1/2)": [wn.trion(c0, v0, v1, HALF, 0, -1)[Mh], wn.trion(c0, v1, v0, HALF, 1, -1)[Mh]],
         "3-field trion X- (S=1/2)": [wn.trion(c0, v0, c1, HALF, 0, +1)[Mh], wn.trion(c1, v0, c0, HALF, 1, +1)[Mh]],
         "3-field quartet (S=3/2, M=1/2)": [wn.trion(c0, v0, v1, Fraction(3, 2), 1, -1)[Mh]],
+        "1+3-field hole and X+ (S=1/2, M=1/2)": [wn.annihilator_spinor(v1)[Mh], wn.trion(c0, v0, v1, HALF, 0, -1)[Mh],
+                                                 wn.trion(c1, v0, v1, HALF, 1, -1)[Mh]],
         "4-field 1TT": [wn.triplet_pair(c0, v0, c1, v1, 0)[M0], wn.triplet_pair(c0, v1, c1, v0, 0)[M0]],
         "4-field 5TT M=0": [wn.triplet_pair(c0, v0, c1, v1, 2)[M0]],
         "4-field 3TT M=1": [wn.triplet_pair(c0, v0, c1, v1, 1)[M1]],

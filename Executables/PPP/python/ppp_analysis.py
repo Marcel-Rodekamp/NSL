@@ -511,26 +511,29 @@ def effective_energy(c, delta):
 
 
 def gevp_vectors(C, t0, td, rcond=1e-10):
-    """generalized eigenvectors of C(td) v = lambda C(t0) v for a symmetric correlator matrix C (Nt, m, m),
-    sorted by decreasing lambda (lowest energy first); normalized so that v^T C(t0) v = 1.
+    """generalized eigenvectors of C(td) v = lambda C(t0) v for a symmetric (real) or Hermitian (complex, e.g.
+    operators of definite momentum) correlator matrix C (Nt, m, m), sorted by decreasing lambda (lowest energy
+    first); normalized so that v^+ C(t0) v = 1.
     C(t0) must be positive definite. If it is not (noise, or operators that are linearly dependent within the
     statistics), its eigen-directions with eigenvalue <= rcond times the largest are dropped and the GEVP is solved
     on the rest, so fewer than m vectors come back."""
-    A, B0 = 0.5 * (C[td] + C[td].T), 0.5 * (C[t0] + C[t0].T)
+    A, B0 = 0.5 * (C[td] + np.conj(C[td]).T), 0.5 * (C[t0] + np.conj(C[t0]).T)
     lam, Q = np.linalg.eigh(B0)
     keep = lam > rcond * lam.max()
     if keep.all():
         w, v = sla.eigh(A, B0)
     else:
         P = Q[:, keep] / np.sqrt(lam[keep])
-        w, u = np.linalg.eigh(P.T @ A @ P)
+        w, u = np.linalg.eigh(np.conj(P).T @ A @ P)
         v = P @ u
     return v[:, np.argsort(w)[::-1]]
 
 
 def gevp_project(C, v):
-    """diagonal correlators v_n^T C(t) v_n of the GEVP states: (..., Nt, m) -> (..., Nt, nstates)"""
-    return np.einsum("an,...tab,bn->...tn", v, C, v)
+    """diagonal correlators v_n^+ C(t) v_n of the GEVP states: (..., Nt, m) -> (..., Nt, nstates); the real part
+    (that of the Hermitian part of C) for complex data"""
+    out = np.einsum("an,...tab,bn->...tn", np.conj(v), C, v)
+    return np.real(out) if np.iscomplexobj(out) else out
 
 
 def particle_hole_symmetric(run, tol=1e-12):
@@ -916,13 +919,18 @@ class WickChain:
 def wick_bins(chains, sector, binsize, t=None, subtract_vacuum=False, real=True):
     """reweighted pseudo-bins of a sector's correlator matrix over the chains of a run, (nbins, Nt, n, n) (or
     (nbins, n, n) at time slice t). subtract_vacuum: subtract <O_i><O_j^+> with the ensemble averages (operators with
-    the quantum numbers of the vacuum). real: the real part, symmetrized (Hermitian operator bases at mu = 0)."""
+    the quantum numbers of the vacuum). real: True, the real part, symmetrized (Hermitian operator bases at mu = 0);
+    "hermitian": complex, the Hermitian part (operators with complex coefficients or complex orbitals, e.g. definite
+    momentum: the real part keeps the energies but two real vectors per state halve what the GEVP resolves);
+    False: as measured."""
     w = np.concatenate([c.weights(c.rebin(binsize)) for c in chains])
     C = reweight(np.concatenate([c.correlator(sector, c.rebin(binsize), t) for c in chains]), w)
     if subtract_vacuum:
         ex = reweight(np.concatenate([c.expectation(sector, c.rebin(binsize)) for c in chains]), w).mean(axis=0)
         C = C - np.outer(ex[0], ex[1])
-    if real:
+    if real == "hermitian":
+        C = 0.5 * (C + np.conj(np.swapaxes(C, -1, -2)))
+    elif real:
         C = np.real(C)
         C = 0.5 * (C + np.swapaxes(C, -1, -2))
     return C

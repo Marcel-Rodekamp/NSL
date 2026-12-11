@@ -30,12 +30,12 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ppp_analysis as pa  # noqa: E402
-from ppp_edcheck import sector_info  # noqa: E402
+from ppp_edcheck import sector_info  # noqa: E402  (complex sectors: Hermitian GEVP)
 
 
 def sector_spectrum(name, chains, info, binsize, delta, t0, td, window, max_rel_err, tails="warn", samples=False):
     vac = bool(info["vacuum"])
-    bins = pa.wick_bins(chains, name, binsize, subtract_vacuum=vac)
+    bins = pa.wick_bins(chains, name, binsize, subtract_vacuum=vac, real="hermitian" if info.get("complex") else True)
     prof = pa.wick_tail_profile(chains, name) if tails != "off" else None
     st = pa.state_energies(bins, delta, t0, td, window, max_rel_err=max_rel_err)
     if prof is not None and tails == "clip" and np.isfinite(prof["tau_tail"]):

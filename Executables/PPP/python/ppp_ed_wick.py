@@ -22,13 +22,15 @@ every (N_up, N_dn) sector; a sector or an eigenstate is dropped only when (lambd
 tau <= Nt/2 the trace is expanded in eigenstates of the sector of W^(Nt - tau), otherwise (cyclically) of W^tau, and
 the other factor is applied exactly.
 
-Spectrum (--spectrum n): the n lowest states of the sector of the ground state, from the lattice transfer matrix
+Spectrum (--spectrum n): the n lowest states of the sector of the ground state, and of every sector the operator sets
+reach from it (spectrum/<kind>/sector_<N_up>_<N_dn>, e.g. N - 1 for holes and X+, energies from the ground state), from the lattice transfer matrix
 (E = -log(lambda/lambda_0)/delta, what fits of HMC correlators at this delta converge to) and from H (continuum),
-with S(S+1) = |S_+ psi|^2 (S_z = 0), clusters of degenerate states, and, with --symmetry (a ppp_tube.py symmetry
+with S(S+1) = |S_+ psi|^2 + S_z (S_z + 1), clusters of degenerate states, and, with --symmetry (a ppp_tube.py symmetry
 file), the eigenvalues of the site permutations translation_a1, translation_a2 and C2prime within each cluster
 (Fock-space permutation with fermion signs; the C2' parity relative to the ground state). Overlaps: for every
 operator of the sectors that keep the particle numbers, src[n, j] = <n|O_j^+|0> and snk[n, i] = <0|O_i|n> over the
-states n of the spectrum: C_ij(tau) ~ sum_n snk[n, i] src[n, j] e^{-E_n tau} at low temperature.
+states n of the spectrum of the sector they reach: C_ij(tau) ~ sum_n snk[n, i] src[n, j] e^{-E_n tau} at low
+temperature.
 
 Output (h5): attrs stage = "ed_wick", Nt, beta, delta, Nx, tol, Z, ll0, ground_sector;
   sectors/<name>/labels, correlator (Nt, n, n) complex, expectation (2, n) complex (vacuum quantum numbers only)
@@ -307,6 +309,13 @@ def _states(model, d, s, ks):
     return d["Dh"] * Q, Q / d["Dh"]                                  # left, right eigenvectors of W
 
 
+def _fill(vs):
+    """None (an operator all of whose terms leave the valid particle numbers on the way, e.g. a trion next to a single
+    hole near an empty sector) as zero vectors of the shape of the others; None if all are"""
+    ref = next((v for v in vs if v is not None), None)
+    return None if ref is None else [np.zeros_like(ref) if v is None else v for v in vs]
+
+
 def correlators(model, win, ops, sec, ll0, Z, chunk=8):
     """C[tau, i, j] = Tr[W^(Nt-tau) O_i W^tau O_j^+]/Z for the source-form operators ops"""
     Nt, half = model.Nt, model.Nt // 2
@@ -328,9 +337,9 @@ def correlators(model, win, ops, sec, ll0, Z, chunk=8):
             d = sec[s]
             for ks in [slice(i, i + chunk) for i in range(0, len(d["loglam"]), chunk)]:
                 left, right = _states(model, d, s, ks)
-                R = [win.apply(y, right, s) for y in Y]               # in s2
-                L = [win.apply(y, left, s) for y in Y]                # <left|X_i w> = <Y_i left|w>
-                if R[0] is None:
+                R = _fill([win.apply(y, right, s) for y in Y])        # in s2
+                L = _fill([win.apply(y, left, s) for y in Y])         # <left|X_i w> = <Y_i left|w>
+                if R is None:
                     continue
                 for tau in range(half + 1):
                     w = np.exp((Nt - tau) * (d["loglam"][ks] - ll0))
@@ -343,9 +352,9 @@ def correlators(model, win, ops, sec, ll0, Z, chunk=8):
             d = sec[s2]
             for ks in [slice(i, i + chunk) for i in range(0, len(d["loglam"]), chunk)]:
                 left, right = _states(model, d, s2, ks)
-                R = [win.apply(x, right, s2) for x in X]              # in s
-                L = [win.apply(x, left, s2) for x in X]               # <left|Y_j w> = <X_j left|w>
-                if R[0] is None:
+                R = _fill([win.apply(x, right, s2) for x in X])       # in s
+                L = _fill([win.apply(x, left, s2) for x in X])        # <left|Y_j w> = <X_j left|w>
+                if R is None:
                     continue
                 for m_ in range(1, Nt - half):
                     R = [model.apply_W(s, r, Dv_s) * math.exp(-ll0) for r in R]
@@ -374,10 +383,12 @@ def expectations(model, win, ops, sec, ll0, Z):
 
 
 def spin_s2(model, Q, s):
-    """S(S+1) = |S_+ psi|^2 for S_z = 0 states psi (columns of Q) of sector s = (a, a)"""
+    """S(S+1) = |S_+ psi|^2 + S_z (S_z + 1) (S^2 = S_- S_+ + S_z (S_z + 1)) for the states psi (columns of Q, normalized)
+    of sector s = (a, b), S_z = (a - b)/2"""
     a, b = s
-    if a != b:
-        return np.full(Q.shape[1], np.nan)
+    sz = 0.5 * (a - b)
+    if a + 1 > model.n or b < 1:                                         # S_+ psi = 0
+        return np.full(Q.shape[1], sz * (sz + 1))
     sp_ = model.sp
     v = Q.T.reshape(-1, sp_.dim(a), sp_.dim(b))
     out = None
@@ -385,7 +396,7 @@ def spin_s2(model, Q, s):
         w = (-1.0 if a % 2 else 1.0) * _right(sp_.ann(x, b), v)        # c_{x dn}
         w = _left(sp_.ann(x, a + 1).T, w)                                # c^+_{x up}
         out = w if out is None else out + w
-    return np.einsum("kab,kab->k", np.conj(out), out).real
+    return np.einsum("kab,kab->k", np.conj(out), out).real + sz * (sz + 1)
 
 
 def apply_perm(model, s, v, cache, perm, name):
@@ -399,7 +410,8 @@ def apply_perm(model, s, v, cache, perm, name):
 
 
 def labels(model, s, E, Q, perms, ground_c2=None, tol=1e-7):
-    """per state: S(S+1), cluster index, permutation eigenvalue angles (a1, a2) and C2' parity within clusters"""
+    """per state: S(S+1), cluster index, permutation eigenvalue angles (a1, a2) and C2' parity within clusters
+    (relative to ground_c2, the raw parity of the ground state; None: of this sector's lowest state), and ground_c2"""
     S2 = spin_s2(model, Q, s)
     nst = len(E)
     cl = np.zeros(nst, int)
@@ -441,36 +453,44 @@ def labels(model, s, E, Q, perms, ground_c2=None, tol=1e-7):
         if ground_c2 is None:
             ground_c2 = c2[0]
         c2 = c2 * ground_c2
-    return S2, cl, a1, a2, c2
+    return S2, cl, a1, a2, c2, ground_c2
 
 
-def spectrum(model, s, nev, continuum, perms, ground_c2=None):
+def spectrum(model, s, nev, continuum, perms, ground_c2=None, ref=None):
+    """the nev lowest states of sector s: energies relative to ref (the "ref" of the ground sector's spectrum, so that
+    the states of other sectors, e.g. N -/+ 1, are measured from the ground state; None: this sector's lowest)"""
     if continuum:
         E, Q = model.continuum_eigs(s, nev)
-        E = E - E[0]
+        r = E[0] if ref is None else ref
+        E = E - r
         left = right = Q
     else:
         d = model.lattice_eigs(s, nev)
-        E = -(d["loglam"] - d["loglam"][0]) / model.delta
+        r = d["loglam"][0] if ref is None else ref
+        E = -(d["loglam"] - r) / model.delta
         Q = d["Q"]
         left, right = d["Dh"].ravel()[:, None] * Q, Q / d["Dh"].ravel()[:, None]
-    S2, cl, a1, a2, c2 = labels(model, s, E, Q, perms, ground_c2)
-    return dict(energy=E, S2=S2, cluster=cl, a1=a1, a2=a2, C2=c2, left=left, right=right, Q=Q)
+    S2, cl, a1, a2, c2, g2 = labels(model, s, E, Q, perms, ground_c2)
+    return dict(energy=E, S2=S2, cluster=cl, a1=a1, a2=a2, C2=c2, left=left, right=right, Q=Q, ref=r, ground_c2=g2)
 
 
-def overlaps(model, win, ops, s, spec):
-    """src[n, j] = <n|O_j^+|0>, snk[n, i] = <0|O_i|n> for operators that keep the particle numbers"""
-    if Window.shift(ops[0]) != (0, 0):
+def overlaps(model, win, ops, s0, spec0, s, spec):
+    """src[n, j] = <n|O_j^+|0>, snk[n, i] = <0|O_i|n>: |0> the ground state (sector s0, spectrum spec0), n the states of
+    spec (sector s); None unless the operators take s0 to s"""
+    if tuple(np.add(s0, Window.shift(ops[0]))) != tuple(s):
         return None
+    d0 = (model.sp.dim(s0[0]), model.sp.dim(s0[1]))
+    L0 = spec0["left"][:, :1].T.reshape(1, *d0)
+    R0 = spec0["right"][:, :1].T.reshape(1, *d0)
     da, db = model.sp.dim(s[0]), model.sp.dim(s[1])
     L = spec["left"].T.reshape(-1, da, db)
     R = spec["right"].T.reshape(-1, da, db)
     src = np.zeros((len(L), len(ops)), complex)
     snk = np.zeros((len(L), len(ops)), complex)
     for j, o in enumerate(ops):
-        y0 = win.apply(o, R[:1], s)[0]                   # O_j^+ |0>
+        y0 = win.apply(o, R0, s0)[0]                     # O_j^+ |0>
         src[:, j] = np.einsum("kab,ab->k", np.conj(L), y0)
-        x0 = win.apply(o, L[:1], s)[0]                   # <0| O_j = (O_j^+ <0|^+)^+
+        x0 = win.apply(o, L0, s0)[0]                     # <0| O_j = (O_j^+ <0|^+)^+
         snk[:, j] = np.einsum("ab,kab->k", np.conj(x0), R)
     return dict(src=src, snk=snk)
 
@@ -522,20 +542,33 @@ def run(args):
                 g["expectation"] = ex
             print(f"# {name}: {len(ops)} operators, {time.time() - t0:.1f} s", flush=True)
         if args.spectrum:
-            ground_c2 = None
+            # the ground sector, then every sector the operator sets reach from it (charged, S_z != 0), with the
+            # energies measured from the ground state
+            reach = []
+            for _, ops, _ in opsets.values():
+                s = tuple(int(x) for x in np.add(s0, Window.shift(ops[0])))
+                if s != tuple(s0) and s not in reach and model.valid(s):
+                    reach.append(s)
             for kind in ("continuum", "lattice"):
-                spec = spectrum(model, s0, args.spectrum, kind == "continuum", perms, ground_c2)
-                g = f.create_group(f"spectrum/{kind}")
-                for k in ("energy", "S2", "cluster", "a1", "a2", "C2"):
-                    g[k] = spec[k]
-                for name, (labs, ops, _) in opsets.items():
-                    ov = overlaps(model, win, ops, s0, spec)
-                    if ov is not None:
-                        h = f.create_group(f"overlap/{kind}/{name}")
-                        h["src"], h["snk"] = ov["src"], ov["snk"]
-                print(f"# spectrum ({kind}, sector {s0}): " + ", ".join(
-                    f"{e:.4f}[S2={s2:.1f},C2={c:+.0f}]" for e, s2, c in
-                    zip(spec["energy"][:12], spec["S2"][:12], spec["C2"][:12])), flush=True)
+                spec0 = spectrum(model, s0, args.spectrum, kind == "continuum", perms)
+                ground_c2 = spec0["ground_c2"]
+                for s in [tuple(s0)] + reach:
+                    spec = spec0 if s == tuple(s0) else spectrum(model, s, args.spectrum, kind == "continuum", perms,
+                                                                 ground_c2, spec0["ref"])
+                    node = f"spectrum/{kind}" + ("" if s == tuple(s0) else f"/sector_{s[0]}_{s[1]}")
+                    g = f.require_group(node)
+                    g.attrs["sector"] = np.array(s)
+                    for k in ("energy", "S2", "cluster", "a1", "a2", "C2"):
+                        g[k] = spec[k]
+                    for name, (labs, ops, _) in opsets.items():
+                        ov = overlaps(model, win, ops, s0, spec0, s, spec)
+                        if ov is not None:
+                            h = f.create_group(f"overlap/{kind}/{name}")
+                            h.attrs["sector"] = np.array(s)
+                            h["src"], h["snk"] = ov["src"], ov["snk"]
+                    print(f"# spectrum ({kind}, sector {s}): " + ", ".join(
+                        f"{e:.4f}[S2={s2:.2f},a1={a:.0f},C2={c:+.0f}]" for e, s2, a, c in
+                        zip(spec["energy"][:12], spec["S2"][:12], spec["a1"][:12], spec["C2"][:12])), flush=True)
     print(f"wrote {args.output}")
 
 
@@ -596,6 +629,7 @@ def self_test():
                 "X_S1_M1": [wn.exciton(cc, v, 1)[1] for cc in range(3) for v in range(2)],
                 "pp": [wn.pair(0, 1, 0)[0], wn.pair(1, 2, 0)[0]],
                 "trion": [wn.trion(0, 1, 2, wn.HALF)[wn.HALF], wn.trion(1, 0, 2, wn.HALF)[wn.HALF]],
+                "h+trion": [wn.annihilator_spinor(2)[wn.HALF], wn.trion(0, 1, 2, wn.HALF)[wn.HALF]],
                 "TT": [wn.triplet_pair(0, 1, 2, 0, 0)[0]]}
         sec, ll0, Z = dominant_states(model, 1e-14, verbose=False)
         for name, ops in sets.items():
@@ -638,6 +672,16 @@ def self_test():
         np.isin(np.round(spec["S2"]), [0, 2, 6, 12]))
     ok &= bool(s2_ok)
     print(f"6-ring spectrum: S(S+1) = {np.round(spec['S2'], 6).tolist()} {'ok' if s2_ok else 'FAIL'}")
+    # S_z != 0 sectors: S = 1/2, 3/2 at N - 1 (S_z = 1/2); S = 1, 2, 3 at S_z = 1; and the multiplets of the S_z = 0
+    # levels (energies from the ground sector's reference) recur at S_z = 1 with the same S(S+1)
+    for s_, allowed in (((3, 2), [0.75, 3.75]), ((4, 2), [2.0, 6.0, 12.0])):
+        sp_ = spectrum(model, s_, 10, True, perms, ref=spec["ref"])
+        good = bool(np.all(np.min(np.abs(sp_["S2"][:, None] - np.array(allowed)[None]), axis=1) < 1e-8))
+        if s_ == (4, 2):
+            trip = spec["energy"][np.abs(spec["S2"] - 2) < 1e-6]
+            good &= bool(np.allclose(np.sort(sp_["energy"][np.abs(sp_["S2"] - 2) < 1e-6])[:2], np.sort(trip)[:2]))
+        ok &= good
+        print(f"6-ring sector {s_}: S(S+1) = {np.round(sp_['S2'], 6).tolist()} {'ok' if good else 'FAIL'}")
     print("all ok" if ok else "FAILED")
     return 0 if ok else 1
 

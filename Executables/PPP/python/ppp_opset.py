@@ -2,7 +2,7 @@
 """Operator sets for ppp_reduce_wick.py on any lattice: multi-fermion operators sorted into symmetry channels.
 
     python ppp_opset.py chain.yml [--h5 chain.h5] -o ops.h5 [--families exciton tt] [--spins 0 1 2]
-                        [--nmax 8] [--emax E] [--null-test]
+                        [--nmax 8] [--emax E] [--null-test] [--symmetry tube_symmetry.h5]
 
 The window is the one measured (`<name>/Meta/propagator/eigenbasis/eigenvectors` of the ensemble file, written by
 Executables/Hubbard/propagator with `measurements: type: eigenbasis`), so that the set matches the stored
@@ -12,7 +12,8 @@ Channels. A channel is one sector of the operator set: operators with the same
   charge q (electrons added), total spin S and component M (M = S, the component with the fewest terms),
   spatial parities: one sign per generator of the lattice's point group (below), and
   C: the eigenvalue of charge conjugation (ppp_wickn.charge_conjugate) for neutral operators on a bipartite
-  lattice at mu = 0 whose window is closed under the particle-hole map; otherwise none.
+  lattice at mu = 0 whose window is closed under the particle-hole map; otherwise none;
+  with --symmetry, the momentum k of the translations (below).
 Parities and C are those of the operator (O^+ g = p_g g O^+), so a state O^+|0> has them relative to the ground
 state: the channel with q = 0, S = 0, all parities + and C = + is the vacuum channel, whose correlators need the
 disconnected part subtracted (ppp_analysis.wick_bins(..., subtract_vacuum=True)).
@@ -22,11 +23,24 @@ coordinate axes or along the principal axes of the positions) that permute the s
 an independent set of them generates an abelian group whose characters are the parities. Non-abelian groups
 (benzene) are represented by such a subgroup.
 
+Translations (--symmetry, a ppp_tube.py symmetry file; periodic lattices such as tubes and tori). The degenerate
+levels of the window are rotated into common eigenvectors of the translations a1, a2 (momentum_window; complex
+orbitals, stored as the adapted basis): orbital a picks up e^{2 pi i j_g(a) / n_g} under translation g of order n_g.
+An operator then has the momentum k_g = sum over its creators of j_g - sum over its annihilators (mod n_g), which a
+state O^+|0> has relative to the ground state, and channels are named ..._k<k_a1>.<k_a2>. The involutions of the
+file (C2', which maps k to -k) replace the point group of the positions and label only channels with k = -k; C (the
+particle-hole map) commutes with translations that keep the sublattices.
+
 Families (operators in source form O^+; window orbitals with eps < 0 are occupied in the non-interacting ground
 state, eps > 0 empty, |eps| <= tol both):
   exciton   [c^+_c x ~c_v]^S, S = 0, 1                    energy eps_c - eps_v
   tt        two triplet excitons coupled to S = 0, 1, 2    energy sum of the two
   particle  c^+_a (S = 1/2), hole ~c_a (S = 1/2)           energy +-eps_a
+  trion+    [[c^+_c x ~c_v]^Sx x ~c_e]^(1/2), Sx = 0, 1,  energy eps_c - eps_v - eps_e (X+: two holes, an electron;
+            e occupied)                                     charge -1)
+  trion-    [[c^+_c x ~c_v]^Sx x c^+_e]^(1/2), e empty     energy eps_c - eps_v + eps_e (X-, charge +1)
+A channel of a charged trion family shares its quantum numbers with the single carrier (hole or particle) of the same
+momentum: give both families (e.g. --families hole trion+) to build the GEVP basis of that sector.
 Each candidate is projected onto every parity character and C eigenvalue (projectors (1 + p g)/2, (1 + c C)/2).
 Within a channel, candidates are ordered by non-interacting energy and kept when they are linearly independent of
 the ones already kept (Gram-Schmidt of their normal-ordered coefficients, relative tolerance 1e-6), up to --nmax;
@@ -131,6 +145,74 @@ def window_rep(Vw, perm, tol=1e-8):
     return R
 
 
+def _levels(eps, deg_tol):
+    """window indices grouped into degenerate levels of eps, in increasing energy"""
+    order = np.argsort(eps, kind="stable")
+    levels, cur = [], [int(order[0])]
+    for a in order[1:]:
+        if abs(eps[a] - eps[cur[-1]]) <= deg_tol * max(1.0, abs(eps[a])):
+            cur.append(int(a))
+        else:
+            levels.append(cur)
+            cur = [int(a)]
+    levels.append(cur)
+    return levels
+
+
+# --- translations (momentum) of a symmetry file ---------------------------------------------------------------------
+
+def load_symmetry(path, K, V):
+    """translations [(name, perm, order)] and involutions [(name, perm)] of a ppp_tube.py symmetry file
+    (translation_a1, translation_a2 with attrs order; C2prime); raises if one does not leave K and V invariant"""
+    with h5py.File(path, "r") as f:
+        trans = [(n[len("translation_"):], f[n][()].astype(int), int(f[n].attrs["order"]))
+                 for n in ("translation_a1", "translation_a2") if n in f]
+        invol = [("C2'", f["C2prime"][()].astype(int))] if "C2prime" in f else []
+    for name, perm in [(t[0], t[1]) for t in trans] + invol:
+        P = perm_matrix(perm)
+        if not (np.allclose(P @ K @ P.T, K) and np.allclose(P @ V @ P.T, V)):
+            raise SystemExit(f"{path}: {name} does not leave the hopping and the interaction of the yml invariant")
+    return trans, invol
+
+
+def momentum_window(Vw, eps, trans, deg_tol=1e-8):
+    """U (unitary, block-diagonal in the degenerate levels of eps) such that every translation acts diagonally on the
+    orbitals of Vw @ U, and j (n_translations, m): orbital a has the eigenvalue e^{2 pi i j[g, a] / order_g} under
+    translation g (c^+_a -> e^{2 pi i j / order} c^+_a). Commuting unitaries: the eigenvectors of a generic Hermitian
+    combination of them (and their adjoints) are common eigenvectors."""
+    m = Vw.shape[1]
+    reps = [window_rep(Vw, perm) for _, perm, _ in trans]
+    U = np.eye(m, dtype=complex)
+    coef = [(np.sqrt(2.0), np.sqrt(3.0)), (np.sqrt(5.0), np.sqrt(7.0))]
+    for lv in _levels(eps, deg_tol):
+        if len(lv) == 1:
+            continue
+        M = np.zeros((len(lv), len(lv)), complex)
+        for (a, b), R in zip(coef, reps):
+            r = R[np.ix_(lv, lv)]
+            M += a * (r + np.conj(r).T) + 1j * b * (r - np.conj(r).T)
+        U[np.ix_(lv, lv)] = np.linalg.eigh(M)[1]
+    j = np.zeros((len(trans), m), int)
+    for g, ((name, _, order), R) in enumerate(zip(trans, reps)):
+        d = np.diag(np.conj(U).T @ R @ U)
+        if np.max(np.abs(np.conj(U).T @ R @ U - np.diag(d))) > 1e-8:
+            raise ValueError(f"translation {name} is not diagonal in the adapted window")
+        j[g] = np.round(np.angle(d) * order / (2 * np.pi)).astype(int) % order
+        if np.max(np.abs(d - np.exp(2j * np.pi * j[g] / order))) > 1e-8:
+            raise ValueError(f"translation {name}: eigenvalues are not {order}-th roots of unity")
+    return U, j
+
+
+def momentum_of(op, j, orders):
+    """momentum indices (one per translation) of an Operator on momentum orbitals: sum over creators of j minus sum
+    over annihilators, modulo the orders; raises if its terms differ"""
+    ks = {tuple(int(sum((1 if d else -1) * j[g, a] for d, _, a in f) % o) for g, o in enumerate(orders))
+          for _, f in op.terms}
+    if len(ks) != 1:
+        raise ValueError("terms of an operator carry different momenta")
+    return ks.pop()
+
+
 def adapted_window(Vw, eps, pos, K, V, deg_tol=1e-8, sym_tol=1e-6):
     """U (orthogonal, block-diagonal in the degenerate levels of eps) such that the orbitals of Vw @ U have definite
     parities under every generator, and C maps an empty level onto its occupied partner orbital by orbital.
@@ -144,15 +226,7 @@ def adapted_window(Vw, eps, pos, K, V, deg_tol=1e-8, sym_tol=1e-6):
     if np.iscomplexobj(Vw) and np.max(np.abs(np.imag(Vw))) > 1e-12:
         return U
     Vw = np.real(Vw)
-    order = np.argsort(eps, kind="stable")
-    levels, cur = [], [int(order[0])]
-    for a in order[1:]:
-        if abs(eps[a] - eps[cur[-1]]) <= deg_tol * max(1.0, abs(eps[a])):
-            cur.append(int(a))
-        else:
-            levels.append(cur)
-            cur = [int(a)]
-    levels.append(cur)
+    levels = _levels(eps, deg_tol)
     if all(len(lv) == 1 for lv in levels):
         return U
     reps = [window_rep(Vw, perm) for _, perm in symmetry_generators(pos, K, V, sym_tol)]
@@ -274,6 +348,16 @@ def candidates(eps, families, spins, tol=1e-8):
                 if len(op):
                     out.append((f"TT{S}({x1[0]},{x1[1]};{x2[0]},{x2[1]})", op, 2 * S,
                                 eps[x1[0]] - eps[x1[1]] + eps[x2[0]] - eps[x2[1]], "tt"))
+    for fam, sign, extras in (("trion+", -1, occ), ("trion-", 1, emp)):
+        if fam not in families:
+            continue
+        for Sx in (0, 1):
+            for c, v, e in itertools.product(emp, occ, extras):
+                if c == v:
+                    continue
+                op = wn.trion(c, v, e, HALF, Sx, sign)[HALF]
+                if len(op):
+                    out.append((f"T{fam[-1]}{Sx}({c},{v};{e})", op, 1, eps[c] - eps[v] + sign * eps[e], fam))
     if "particle" in families:
         for a in range(len(eps)):
             out.append((f"p({a})", wn.creator_spinor(a)[HALF], 1, eps[a], "particle"))
@@ -291,9 +375,18 @@ def _project(op, maps, signs):
 
 
 def build_channels(Vw, eps, pos, K, V, families=("exciton", "tt"), spins=(0, 1, 2), nmax=8, emax=None,
-                   rel_tol=1e-6, sym_tol=1e-6):
-    """{name: dict(items=[(label, Operator, twoS)], energies, parities, C, vacuum, families)}, generator names"""
-    gens = symmetry_generators(pos, K, V, sym_tol)
+                   rel_tol=1e-6, sym_tol=1e-6, symmetry=None):
+    """{name: dict(items=[(label, Operator, twoS)], energies, parities, C, vacuum, families, momentum)}, generator
+    names. symmetry: (translations, involutions) of load_symmetry instead of the point group of the positions, with Vw
+    momentum-adapted (momentum_window); the involutions label only channels whose momentum is its own negative."""
+    trans = []
+    if symmetry is None:
+        gens = symmetry_generators(pos, K, V, sym_tol)
+    else:
+        trans, gens = symmetry
+    orders = [o for _, _, o in trans]
+    jorb = (np.array([np.round(np.angle(np.diag(window_rep(Vw, perm))) * o / (2 * np.pi)).astype(int) % o
+                      for _, perm, o in trans]) if trans else None)
     reps = [window_rep(Vw, perm) for _, perm in gens]
     maps = [lambda o, R=R: transform(o, R) for R in reps]
     sub = r1.sublattice(K)
@@ -310,7 +403,9 @@ def build_channels(Vw, eps, pos, K, V, families=("exciton", "tt"), spins=(0, 1, 
             continue
         q = op.charge()
         cvals = (1, -1) if (q == 0 and P_ph is not None) else (0,)
-        for ch in chars:
+        kmom = momentum_of(op, jorb, orders) if trans else ()
+        selfconj = all((2 * k) % o == 0 for k, o in zip(kmom, orders))
+        for ch in (chars if selfconj else [()]):          # an involution maps k to -k: a label only if k = -k
             o1 = _project(op, maps, ch)
             if not len(o1):
                 continue
@@ -320,11 +415,13 @@ def build_channels(Vw, eps, pos, K, V, families=("exciton", "tt"), spins=(0, 1, 
                 nrm = _norm(no)
                 if nrm < 1e-10:
                     continue
-                key = (q, twoS, op.sz2(), ch, cval)
+                if trans and momentum_of(wn.Operator([(1.0, f) for f in no]), jorb, orders) != kmom:
+                    raise ValueError(f"{label}: the projections changed the momentum")
+                key = (q, twoS, op.sz2(), kmom, ch, cval)
                 pending.setdefault(key, []).append((energy, label, (1.0 / nrm) * o2, no, nrm, fam))
     channels = {}
-    for key in sorted(pending, key=lambda k: (k[0], k[1], k[2], k[3], -k[4])):
-        q, twoS, twoM, ch, cval = key
+    for key in sorted(pending, key=lambda k: (k[0], k[1], k[2], k[3], k[4], -k[5])):
+        q, twoS, twoM, kmom, ch, cval = key
         kept, basis = [], []
         for energy, label, op, no, nrm, fam in sorted(pending[key], key=lambda x: (x[0], x[1])):
             if len(kept) >= nmax:
@@ -342,11 +439,13 @@ def build_channels(Vw, eps, pos, K, V, families=("exciton", "tt"), spins=(0, 1, 
             continue
         par = "".join("+" if s > 0 else "-" for s in ch)
         cstr = {1: "_C+", -1: "_C-", 0: ""}[cval]
-        name = f"q{q}_2S{twoS}_2M{twoM}" + (f"_p{par}" if gens else "") + cstr
+        name = (f"q{q}_2S{twoS}_2M{twoM}" + (f"_k{'.'.join(map(str, kmom))}" if trans else "")
+                + (f"_p{par}" if gens and ch else "") + cstr)
         channels[name] = dict(items=[(lab, op, twoS) for _, lab, op, _ in kept],
                               energies=np.array([e for e, _, _, _ in kept]), parities=par, C=cval,
-                              vacuum=int(q == 0 and twoS == 0 and all(s > 0 for s in ch) and cval == 1),
-                              families=[f for _, _, _, f in kept])
+                              vacuum=int(q == 0 and twoS == 0 and all(s > 0 for s in ch) and cval == 1
+                                         and not any(kmom)),
+                              families=[f for _, _, _, f in kept], momentum=np.array(kmom, int))
     return channels, [name for name, _ in gens]
 
 
@@ -371,15 +470,20 @@ def null_test_sectors(channels, n_each=2):
     return out
 
 
-def write(path, channels, generators, Vw, U=None):
+def write(path, channels, generators, Vw, U=None, translations=None):
     wn.save_operator_set(path, {k: v["items"] for k, v in channels.items()}, Vw.shape[1], Vw)
     with h5py.File(path, "a") as f:
         f.attrs["generators"] = np.array(generators or ["none"], dtype=h5py.string_dtype())
+        if translations:
+            f.attrs["translations"] = np.array([n for n, _, _ in translations], dtype=h5py.string_dtype())
+            f.attrs["translation_orders"] = np.array([o for _, _, o in translations], int)
         if U is not None:
-            f["adapted_basis"] = U          # window/eigenvectors = (measured window) @ U (adapted_window)
+            f["adapted_basis"] = U          # window/eigenvectors = (measured window) @ U (adapted/momentum_window)
         for k, v in channels.items():
             g = f[f"sectors/{k}"]
             g.attrs["parities"], g.attrs["C"], g.attrs["vacuum"] = v["parities"], int(v["C"]), int(v["vacuum"])
+            if translations and "momentum" in v:
+                g.attrs["momentum"] = v["momentum"]
             g["families"] = np.array(v["families"], dtype=h5py.string_dtype())
             g["energies"] = np.asarray(v["energies"], float)
             if "blocks" in v:
@@ -405,8 +509,10 @@ def main(argv=None):
     p.add_argument("--h5", help="ensemble file with the measured window (default: fileIO: h5file of the yml)")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--families", nargs="+", default=["exciton", "tt"],
-                   choices=["exciton", "tt", "particle", "hole"])
+                   choices=["exciton", "tt", "particle", "hole", "trion+", "trion-"])
     p.add_argument("--spins", nargs="+", type=int, default=[0, 1, 2], help="total spins of the neutral families")
+    p.add_argument("--symmetry", help="ppp_tube.py symmetry file: momentum channels of its translations and the "
+                                      "C2' parity at self-conjugate momenta, instead of the point group of the positions")
     p.add_argument("--nmax", type=int, default=8, help="operators per channel")
     p.add_argument("--emax", type=float, default=None, help="largest non-interacting energy of a candidate")
     p.add_argument("--channels", nargs="+", default=None, help="keep only these channel names")
@@ -421,18 +527,21 @@ def main(argv=None):
     Vw = measured_window(args.h5 or yml["fileIO"]["h5file"], yml["system"]["name"])
     lam = np.real(np.einsum("xa,xy,ya->a", np.conj(Vw), K, Vw))
     eps = -(lam + float(yml["system"].get("mu", 0.0)))
-    U = adapted_window(Vw, eps, pos, K, V)
+    symmetry = load_symmetry(args.symmetry, K, V) if args.symmetry else None
+    U = momentum_window(Vw, eps, symmetry[0])[0] if symmetry else adapted_window(Vw, eps, pos, K, V)
     adapted = not np.array_equal(U, np.eye(len(U)))
     channels, gens = build_channels(Vw @ U if adapted else Vw, eps, pos, K, V, args.families, args.spins, args.nmax,
-                                    args.emax)
+                                    args.emax, symmetry=symmetry)
     if float(yml["system"].get("mu", 0.0)) != 0.0:
         channels = {k: v for k, v in channels.items() if v["C"] == 0}
     if args.null_test:
         channels.update(null_test_sectors(channels))
     if args.channels:
         channels = {k: v for k, v in channels.items() if k in args.channels}
-    write(args.output, channels, gens, Vw @ U if adapted else Vw, U if adapted else None)
-    print(f"generators: {', '.join(gens) or 'none'}; window of {Vw.shape[1]} orbitals, eps = {np.round(eps, 4)}"
+    write(args.output, channels, gens, Vw @ U if adapted else Vw, U if adapted else None,
+          symmetry[0] if symmetry else None)
+    tr = f"translations: {', '.join(f'{n} (order {o})' for n, _, o in symmetry[0])}; " if symmetry else ""
+    print(f"{tr}generators: {', '.join(gens) or 'none'}; window of {Vw.shape[1]} orbitals, eps = {np.round(eps, 4)}"
           + ("; degenerate levels symmetry-adapted (labels refer to the adapted orbitals)" if adapted else ""))
     for k, v in channels.items():
         print(f"  {k:28s} {len(v['items']):2d} operators  E0 = {', '.join(f'{e:.3f}' for e in v['energies'])}"

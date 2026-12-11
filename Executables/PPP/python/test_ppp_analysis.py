@@ -78,6 +78,21 @@ def main(argv):
     Eeff = pa.effective_energy(proj.T, delta)
     check(res, "GEVP recovers the energies", np.max(np.abs(Eeff[:, 2:20] - Es[:, None])), 1e-9)
 
+    # Hermitian GEVP (operators of definite momentum): three states with complex overlaps in a 3-operator basis; the
+    # real part of C has every state twice (Re z, Im z) and cannot separate them in 3 operators
+    Zc = rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))
+    Cc = np.einsum("an,bn,tn->tab", Zc, np.conj(Zc), np.exp(-np.outer(t * delta, Es)))
+    Eeff_c = pa.effective_energy(pa.gevp_project(Cc, pa.gevp_vectors(Cc, 1, 4)).T, delta)
+    Eeff_r = pa.effective_energy(pa.gevp_project(Cc.real, pa.gevp_vectors(Cc.real, 1, 4)).T, delta)
+    check(res, "Hermitian GEVP recovers the energies (complex overlaps)",
+          np.max(np.abs(Eeff_c[:, 2:20] - Es[:, None])), 1e-9)
+    check(res, "Hermitian GEVP: the real part alone does not (the test is sensitive)",
+          float(np.max(np.abs(Eeff_r[:, 2:20] - Es[:, None])) < 1e-3), 0.5)
+    binsc = Cc[None] * (1 + 0.01 * rng.normal(size=(200, Nt, 1, 1)))
+    stc = pa.state_energies(binsc, delta, 1, 4, (4, 16))
+    check(res, "state_energies on complex Hermitian bins within 3 sigma",
+          np.max(np.abs(stc["E"] - Es) / np.maximum(stc["dE"], 1e-6)), 3.0)
+
     # state_energies on noisy synthetic bins
     bins = C[None] * (1 + 0.01 * rng.normal(size=(200, Nt, 1, 1)))
     st = pa.state_energies(bins, delta, 1, 4, (4, 16))

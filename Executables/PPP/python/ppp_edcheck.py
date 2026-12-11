@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end check of the multi-fermion pipeline against exact diagonalization at the same delta (small lattices).
 
-    python ppp_edcheck.py run.yml --ops ops.h5 [--wick wick/run_c*.h5] [--ed ed.h5] [--binsize B] [--tol TOL]
+    python ppp_edcheck.py run.yml --ops ops.h5 [--wick wick/run_c*.h5] [--ed ed.h5 | --ed-wick ED.h5] [--binsize B] [--tol TOL]
                           [--t0 0.5] [--td 1.0] [--window 0.5 3.0] [--tails warn|clip|off] [--sectors ...]
                           [-o report.txt]
 
@@ -9,6 +9,10 @@ Input: the operator set (ppp_opset.py) and the ppp_reduce_wick.py files of the c
 physics, any seeds). The exact correlators of the same operators, Tr[W^(Nt-tau) O_i W^tau O_j^+]/Tr W^Nt with
 W = e^{delta K} e^{-delta H_V} (ppp_ed.multifermion_correlators), have no Trotter error relative to the HMC data;
 they are computed once and cached in --ed (default: <ops>_ed.h5, recomputed when the yml or the set differ).
+--ed-wick: the exact reference from a ppp_ed_wick.py file of the same yml and set instead (larger lattices, up to about
+14 sites; charged sectors: its --spectrum gives the levels of the sectors they reach).
+Sectors with complex operators or a complex window (ppp_opset --symmetry: definite momentum) are compared on the
+Hermitian part of the correlators, real and imaginary parts separately, and their GEVP is Hermitian.
 
 Checks, per sector (the vacuum channel with <O_i><O_j^+> subtracted, as ppp_analysis.wick_bins does):
   1. correlators: z = (HMC - exact) / error for every element i <= j and every tau (real part, symmetrized, as
@@ -125,14 +129,23 @@ def ed_default_tol(beta):
 
 
 def sector_info(ops_path):
+    """per sector: vacuum, C, labels, energies, blocks, and complex (complex coefficients or a complex window: the
+    correlators are complex Hermitian, ppp_analysis.wick_bins(..., real="hermitian"))"""
     info = {}
     with h5py.File(ops_path, "r") as f:
+        cwin = "window/eigenvectors" in f and np.max(np.abs(np.imag(f["window/eigenvectors"][()]))) > 1e-12
         for s, g in f["sectors"].items():
+            ccoef = any(np.max(np.abs(np.imag(g[k]["coef"][()]))) > 1e-12 for k in g if k.startswith("op"))
             info[s] = dict(vacuum=int(g.attrs.get("vacuum", 0)), C=int(g.attrs.get("C", 0)),
                            labels=[x.decode() if isinstance(x, bytes) else str(x) for x in g["labels"][()]],
                            energies=g["energies"][()] if "energies" in g else None,
-                           blocks=g["blocks"][()] if "blocks" in g else None)
+                           blocks=g["blocks"][()] if "blocks" in g else None, complex=bool(cwin or ccoef))
     return info
+
+
+def bins_mode(info):
+    """the `real` argument of ppp_analysis.wick_bins for a sector"""
+    return "hermitian" if info.get("complex") else True
 
 
 def _real_sym(C):
@@ -140,19 +153,59 @@ def _real_sym(C):
     return 0.5 * (C + np.swapaxes(C, -1, -2))
 
 
+def _herm(C):
+    return 0.5 * (C + np.conj(np.swapaxes(C, -1, -2)))
+
+
+def reference_from_ed_wick(path, names):
+    """{sector: dict(C (n, n, Nt), ex (2, n), levels [(E, weight)])} from a ppp_ed_wick.py file: the correlators, and
+    with its --spectrum the lattice gaps of the sector each set reaches, weighted as ppp_ed.multifermion_correlators
+    (sum_i <0|O_i|n><n|O_i^+|0>; the 12 largest, by energy)"""
+    out = {}
+    with h5py.File(path, "r") as f:
+        for s in names:
+            if f"sectors/{s}" not in f:
+                raise SystemExit(f"{path} has no sector {s} (another operator set?)")
+            g = f[f"sectors/{s}"]
+            C = np.moveaxis(g["correlator"][()], 0, 2)
+            ex = g["expectation"][()] if "expectation" in g else np.zeros((2, C.shape[0]))
+            levels = []
+            if f"overlap/lattice/{s}" in f:
+                ov = f[f"overlap/lattice/{s}"]
+                sp = f["spectrum/lattice"]
+                if "sector" in ov.attrs and "sector" in sp.attrs and tuple(ov.attrs["sector"]) != tuple(sp.attrs["sector"]):
+                    sp = sp["sector_{}_{}".format(*ov.attrs["sector"])]
+                E, w = sp["energy"][()], np.sum(ov["snk"][()] * ov["src"][()], axis=1)
+                top = np.argsort(-np.abs(w))[:12]
+                levels = sorted(((float(E[k]), complex(w[k])) for k in top), key=lambda x: x[0])
+            out[s] = dict(C=C, ex=ex, levels=levels)
+    return out
+
+
 def check_sector(name, chains, ref, info, binsize, delta, t0, td, window, max_rel_err, tails="warn"):
     vac = bool(info["vacuum"])
-    bins = pa.wick_bins(chains, name, binsize, subtract_vacuum=vac)          # (nb, Nt, n, n)
+    cplx = bool(info.get("complex"))
+    bins = pa.wick_bins(chains, name, binsize, subtract_vacuum=vac, real=bins_mode(info))   # (nb, Nt, n, n)
     C_ed = ref["C"] - (np.einsum("i,j->ij", ref["ex"][0], ref["ex"][1])[:, :, None] if vac else 0)
-    C_ed = _real_sym(np.moveaxis(C_ed, 2, 0))                               # (Nt, n, n)
+    C_ed = (_herm if cplx else _real_sym)(np.moveaxis(C_ed, 2, 0))          # (Nt, n, n)
+    if cplx:                                                               # real and imaginary parts as two sets
+        bins = np.concatenate([bins.real, bins.imag], axis=-1)
+        C_ed_cmp = np.concatenate([C_ed.real, C_ed.imag], axis=-1)
     mean, err = bins.mean(axis=0), pa.jk_error(pa.jackknife(bins))
-    n = mean.shape[-1]
+    if cplx:
+        n2 = mean.shape[-1] // 2
+        z_all = ((mean - C_ed_cmp) / np.where(err > 0, err, np.inf))
+        iu2, iu2s = np.triu_indices(n2), np.triu_indices(n2, 1)        # Im C_ii = 0: not compared
+        z = np.concatenate([z_all[:, iu2[0], iu2[1]], z_all[:, iu2s[0], n2 + iu2s[1]]], axis=1)
+        bins = pa.wick_bins(chains, name, binsize, subtract_vacuum=vac, real="hermitian")
+    n = bins.shape[-1]
     iu = np.triu_indices(n)
     if info["blocks"] is not None:                       # the null block's real part is zero per configuration
         a = int(info["blocks"][0])
         keep = ~((iu[0] < a) & (iu[1] >= a))
         iu = (iu[0][keep], iu[1][keep])
-    z = ((mean - C_ed) / np.where(err > 0, err, np.inf))[:, iu[0], iu[1]]
+    if not cplx:
+        z = ((mean - C_ed) / np.where(err > 0, err, np.inf))[:, iu[0], iu[1]]
     res = dict(sector=name, n=n, nbins=len(bins), vacuum=vac, z2=float(np.mean(z ** 2)), zmax=float(np.max(np.abs(z))))
     if info["blocks"] is not None:                                          # null test: the off-diagonal block
         # Per configuration a C-odd x C-even correlator is purely imaginary (C maps phi -> -phi, at mu = 0 the complex
@@ -228,6 +281,7 @@ def main(argv=None):
     p.add_argument("--wick", nargs="*", default=[], help="ppp_reduce_wick.py files of the chains (none: only compute "
                    "and cache the exact reference)")
     p.add_argument("--ed", help="cache of the exact correlators (default: <ops>_ed.h5)")
+    p.add_argument("--ed-wick", help="exact reference from this ppp_ed_wick.py file instead (larger lattices)")
     p.add_argument("--binsize", type=int, default=0, help="configurations per bin (default: n_configs / 200)")
     p.add_argument("--discard", type=int, default=0, help="configurations to drop at the start of every chain")
     p.add_argument("--t0", type=float, default=0.5)
@@ -247,7 +301,10 @@ def main(argv=None):
     info = sector_info(args.ops)
     names = [s for s in sorted(info) if args.sectors is None or s in args.sectors]
     tol = args.tol if args.tol is not None else ed_default_tol(yml["system"]["beta"])
-    ref = exact_reference(yml, args.ops, args.ed or os.path.splitext(args.ops)[0] + "_ed.h5", names, tol)
+    if args.ed_wick:
+        ref = reference_from_ed_wick(args.ed_wick, names)
+    else:
+        ref = exact_reference(yml, args.ops, args.ed or os.path.splitext(args.ops)[0] + "_ed.h5", names, tol)
     if not args.wick:
         for s in names:
             print(f"{s:26s} exact lattice gaps (weight): "

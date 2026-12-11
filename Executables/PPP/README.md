@@ -127,7 +127,10 @@ python python/ppp_geometry.py perylene --bridge --mode-flips 4 ...  # multi-slic
   determinants (one per spin) of window-projected propagators, so no full propagator is stored:
   1. measure `type: eigenbasis` with `fermiWindow` or `eigenvalueIndices` (`Executables/Hubbard/propagator`,
      also on the stored fields of an existing ensemble);
-  2. build an operator set with the builders of `ppp_wickn` and `ppp_wickn.save_operator_set`;
+  2. build an operator set: `python ppp_opset.py run.yml -o ops.h5 --families exciton tt` (symmetry channels;
+     families exciton, tt, particle, hole, trion+ (X+), trion-; `--symmetry tube_symmetry.h5` for tubes and tori:
+     channels of definite momentum of the translations, C2' at k = -k), or with the builders of `ppp_wickn` and
+     `ppp_wickn.save_operator_set`;
   3. `python ppp_reduce_wick.py run.yml --ops ops.h5 --stage1 reduced/run.h5 --bin B` (stage-1 file for the
      bridge-link and phase weights; `--weights w.npz` with arrays `ids`, `weight` instead). A bridge-link run at
      real action needs neither: the eigenbasis measurement also writes the site-basis diagonal
@@ -136,7 +139,9 @@ python python/ppp_geometry.py perylene --bridge --mode-flips 4 ...  # multi-slic
      measured earlier, rerun `propagator` on the stored fields: it adds only `diag(invM[t,t])`;
   4. `ppp_analysis.WickChain` and `wick_bins` give reweighted pseudo-bins for the GEVP;
      `python ppp_wick_spectrum.py run.yml --ops ops.h5 --wick wick/run_c*.h5` gives the GEVP energies of every
-     sector, and `ppp_edcheck.py` the same against exact diagonalization (≤ 8 sites).
+     sector, and `ppp_edcheck.py` the same against exact diagonalization (≤ 8 sites, or `--ed-wick` with a
+     `ppp_ed_wick.py` file, up to about 14 sites). Sectors with complex operators or orbitals (definite momentum) use
+     the Hermitian part of the correlators and a Hermitian GEVP.
 
   Both check heavy tails (`ppp_analysis.wick_tail_profile`): the Hill exponent α of the diagonal correlators per
   configuration, and `tau_tail`, up to which α ≥ 2. Beyond it the variance is infinite and bin errors are unreliable
@@ -266,7 +271,8 @@ propagators (binned jackknife errors) with the exact ones.
 `python/ppp_ed_wick.py` is the same benchmark for the multi-fermion correlators of `ppp_reduce_wick.py`: for an
 operator set (`ppp_wickn.save_operator_set`) it computes the exact `C_ij(τ)` and one-point functions of every sector
 at the same `Nt` (sparse one-spin operators, up to about 14 sites), and with `--spectrum n` the `n` lowest levels of
-the transfer matrix and of `H` in the sector of the ground state, with `S(S+1)`, the eigenvalues of the translations
+the transfer matrix and of `H` in the sector of the ground state and in every sector the operator sets reach from it
+(N ± 1 for carriers and trions, S_z ≠ 0; energies from the ground state), with `S(S+1)`, the eigenvalues of the translations
 and the C2' parity of a `ppp_tube.py` symmetry file (`--symmetry`), and the overlaps `<n|O_j^+|0>`, `<0|O_i|n>`:
 
 ```sh

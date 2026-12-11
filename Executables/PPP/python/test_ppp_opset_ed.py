@@ -14,6 +14,8 @@
      polyene (C2h: one generator on the sites), an eclipsed pi-dimer (two) and perylene (D2h: two in the plane);
      with degenerate levels (benzene), building on the symmetry-adapted window (adapted_window) gives the same
      channels and spans as building on the measured one, and nothing is rotated without degenerate levels
+  d. translations (ppp_opset --symmetry) on the 10-site (7,6) twisted torus with the trion families: momentum,
+     C2' and C labels of every operator, charge and spin of the trions, trion and carrier channels shared
 """
 
 import os
@@ -226,8 +228,62 @@ def part_c_degenerate(results):
     results["c benzene: C eigenvalues of the adapted operators"] = (dev_c, TOL)
 
 
+def part_d(results):
+    """d. translations (--symmetry) and the trion families on the 10-site (7,6) twisted torus of ppp_tube.py, window
+    HOMO-1 .. LUMO+1: every operator of every channel is an eigen-operator of the translations a1, a2 with the phase
+    of its momentum label, of C2' with its parity where k = -k, and of C with its eigenvalue; the trion channels have
+    charge -1 (X+) / +1 (X-) and S = 1/2 and share their channels with the single carriers of the same momentum"""
+    import ppp_tube
+    tube = ppp_tube.Tube(7, 6, torus=(2, 1))
+    K = tube.hopping_matrix()
+    V = 2.0 * np.eye(len(K)) + 0.6 * K + 0.1 * K @ K              # invariant under every symmetry of the lattice
+    trans = [(n, tube.translation(*d), tube.translation_order(*d)) for n, d in (("a1", (1, 0)), ("a2", (0, 1)))]
+    invol = [("C2'", tube.c2prime())]
+    lam, W = np.linalg.eigh(K)
+    eps_all = -lam
+    lev = np.unique(np.round(eps_all, 8))
+    keep = set(lev[lev < 0][-2:]) | set(lev[lev > 0][:2])
+    sel = [a for a in range(len(K)) if np.round(eps_all[a], 8) in keep]
+    U, _ = po.momentum_window(W[:, sel], eps_all[sel], trans)
+    Vw, eps = W[:, sel] @ U, eps_all[sel]
+    channels, _ = po.build_channels(Vw, eps, None, K, V, families=("exciton", "hole", "particle", "trion+", "trion-"),
+                                    spins=(0, 1), nmax=64, symmetry=(trans, invol))
+    reps = [po.window_rep(Vw, perm) for _, perm, _ in trans]
+    Rc2 = po.window_rep(Vw, invol[0][1])
+    P = wn.window_ph_matrix(Vw, r1.sublattice(K))
+    dev_k = dev_p = dev_c = 0.0
+    n_par = n_c = bad = shared = n_ops = 0
+    for name, ch in channels.items():
+        for _, op, twoS in ch["items"]:
+            n_ops += 1
+            no = po.normal_order(op)
+            for R, k, (_, _, o) in zip(reps, ch["momentum"], trans):
+                ph = np.exp(2j * np.pi * k / o)
+                dev_k = max(dev_k, _vec_diff(po.normal_order(po.transform(op, R)), {x: ph * v for x, v in no.items()}))
+            if "_p" in name:
+                n_par += 1
+                s = 1 if ch["parities"] == "+" else -1
+                dev_p = max(dev_p, _vec_diff(po.normal_order(po.transform(op, Rc2)), {x: s * v for x, v in no.items()}))
+            if ch["C"]:
+                n_c += 1
+                dev_c = max(dev_c, _vec_diff(po.normal_order(wn.charge_conjugate(op, P)),
+                                             {x: ch["C"] * v for x, v in no.items()}))
+        for f_, (_, op, twoS) in zip(ch["families"], ch["items"]):
+            if f_ in ("trion+", "trion-"):
+                bad += int(op.charge() != (-1 if f_ == "trion+" else 1) or twoS != 1)
+        fams = set(ch["families"])
+        shared += int(bool(fams & {"trion+"}) and "hole" in fams) + int(bool(fams & {"trion-"}) and "particle" in fams)
+    results[f"d torus: momenta of {n_ops} operators in {len(channels)} channels (a1, a2 phases)"] = (dev_k, TOL)
+    results[f"d torus: C2' parities of the {n_par} operators at k = -k"] = (dev_p if n_par else 1.0, TOL)
+    results[f"d torus: C eigenvalues of {n_c} neutral operators"] = (dev_c if n_c else 1.0, TOL)
+    results["d torus: trion operators have charge -/+1 and S = 1/2"] = (float(bad), 0.5)
+    results[f"d torus: trion channels shared with the single carrier of the same k ({shared})"] = (
+        float(shared == 0), 0.5)
+
+
 def main():
     results = {}
+    part_d(results)
     part_b(results)
     part_c(results)
     part_a(results)
