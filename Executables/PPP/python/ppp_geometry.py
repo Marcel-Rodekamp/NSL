@@ -44,11 +44,17 @@ MOLECULES = {
     "benzene":     [()],
     "naphthalene": [(), (0,)],
     "anthracene":  [(), (0,), (0, 0)],
+    "tetracene":   [(), (0,), (0, 0), (0, 0, 0)],
+    "pentacene":   [(), (0,), (0, 0), (0, 0, 0), (0, 0, 0, 0)],
     "pyrene":      [(), (0,), (1,), (0, 1)],
     # central ring fused to two naphthalene units (rings at +-30 deg and 150/210 deg)
     "perylene":    [(), (0,), (5,), (2,), (3,)],
     "coronene":    [()] + [(k,) for k in range(6)],
 }
+
+# rotation (degrees) after building, so that the long axis lies along x (the acenes are fused along 30 deg); dipole
+# components and sector labels then follow the molecular axes. Anthracene keeps its historical orientation.
+ROTATE = {"tetracene": -30.0, "pentacene": -30.0}
 
 POLYENES = {"butadiene": 4, "hexatriene": 6, "octatetraene": 8, "decapentaene": 10, "dodecahexaene": 12,
             "tetradecaheptaene": 14}
@@ -76,6 +82,9 @@ def build(name):
             ring.append(index[kv])
         rings.append(ring)
     pos = np.array(sites)
+    if name in ROTATE:
+        a = np.radians(ROTATE[name])
+        pos = pos @ np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]])
     # canonical site order: by x, then y (keeps output stable)
     order = np.lexsort((np.round(pos[:, 1], 6), np.round(pos[:, 0], 6)))
     relabel = {int(old): new for new, old in enumerate(order)}
