@@ -47,22 +47,7 @@ class FermionPropagator: public Measurement {
 	vu_(lattice.device(), lattice.sites(), lattice.sites()),
 	Qnew_(lattice.device(), lattice.sites(), lattice.sites()),
 	Dnew_(lattice.device(), lattice.sites()),
-	Vnew_(lattice.device(), lattice.sites(), lattice.sites()),
-    Qnewt_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites(), lattice.sites()),
-	Dnewt_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites()),
-	Vnewt_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites(), lattice.sites()),
-    vut_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites(), lattice.sites()),
-    invAp1F_Ut_(vut_), // alias of vut_
-	invAp1F_Tt_(Qnewt_), // alias of Qnewt_
-    Fk_Ut_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
-    Fk_Dt_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites()),   
-	Fk_Vt_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
-	uut_(vut_), // alias of vut_
-	ddt_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites()),
-	vvt_(lattice.device(), params["Nt"].template to<NSL::size_t>(), lattice.sites(), lattice.sites()),
-    Qnewtt_(lattice.device(), params["Nt"].template to<NSL::size_t>()-1, lattice.sites(), lattice.sites()),
-	Dnewtt_(lattice.device(), params["Nt"].template to<NSL::size_t>()-1, lattice.sites()),
-	Vnewtt_(lattice.device(), params["Nt"].template to<NSL::size_t>()-1, lattice.sites(), lattice.sites())
+	Vnew_(lattice.device(), lattice.sites(), lattice.sites())
     {
         PropagatorTools::configureAllocator();
     }
@@ -168,21 +153,31 @@ class FermionPropagator: public Measurement {
     NSL::Tensor<Type> Qnew_; //(device, Nx, Nx);
     NSL::Tensor<Type> Dnew_; //(device, Nx);
     NSL::Tensor<Type> Vnew_; //(device, Nx, Nx);
-    NSL::Tensor<Type> Qnewt_; //(device, Nt, Nx, Nx);
-    NSL::Tensor<Type> Dnewt_; //(device, Nt, Nx);
-    NSL::Tensor<Type> Vnewt_; //(device, Nt, Nx, Nx);
-    NSL::Tensor<Type> vut_; //(device, Nt, Nx, Nx);
-    NSL::Tensor<Type> invAp1F_Ut_;
-    NSL::Tensor<Type> invAp1F_Tt_;
-    NSL::Tensor<Type> Fk_Ut_; //(device,Nt,Nx,Nx);
-    NSL::Tensor<Type> Fk_Dt_; //(device,Nt,Nx);   
-    NSL::Tensor<Type> Fk_Vt_; //(device,Nt,Nx,Nx);
-    NSL::Tensor<Type> uut_; //(device, Nt, Nx, Nx);
-    NSL::Tensor<Type> ddt_; //(device, Nt, Nx);
-    NSL::Tensor<Type> vvt_; //(device, Nt, Nx, Nx);
-    NSL::Tensor<Type> Qnewtt_; //(device, Nt-1, Nx, Nx);
-    NSL::Tensor<Type> Dnewtt_; //(device, Nt-1, Nx);
-    NSL::Tensor<Type> Vnewtt_; //(device, Nt-1, Nx, Nx);
+    // The t > 0 parts of measureColumn/Row/Diagonal are independent per time slice: they run over blocks of
+    // timeChunk_() slices with temporaries of that size, so that besides corr_ only PI and SIGMA, (Nt, Nx, Nx) each,
+    // stay allocated (5 such tensors instead of 13: (7,5)x3 at Nt = 96 needs about 18 GB, not more than 40 GB).
+
+    /*! Time slices per block in the t > 0 parts: params["time chunk"] if given (>= 1), otherwise as many as keep
+     *  one (block, Nx, Nx) temporary at or below 512 MiB (all Nt - 1 slices at once for small lattices).
+     */
+    NSL::size_t timeChunk_(){
+        const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+        const NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
+        const NSL::size_t all = Nt > 1 ? Nt - 1 : 1;
+        if (this->params_.contains("time chunk")) {
+            const NSL::size_t c = this->params_["time chunk"].template to<NSL::size_t>();
+            if (c < 1) { throw std::invalid_argument("FermionPropagator: time chunk must be >= 1"); }
+            return std::min(c, all);
+        }
+        const double perSlice = double(Nx) * double(Nx) * double(sizeof(Type));
+        return std::clamp<NSL::size_t>(NSL::size_t(512.0 * 1024 * 1024 / perSlice), 1, all);
+    }
+
+    //! The UDT (QR) or SVD factorisation of a batch, by hfm_.stabilityMethod
+    std::tuple<NSL::Tensor<Type>,NSL::Tensor<Type>,NSL::Tensor<Type>> factor_(const NSL::Tensor<Type> & x){
+        if (!this->hfm_.stabilityMethod.compare("SVD")) { return NSL::LinAlg::svd(x); }
+        return PropagatorTools::udt(x);
+    }
 
     FermionMatrixType hfm_;
     NSL::Hubbard::Species species_;
@@ -404,7 +399,7 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measure(NSL::size_t startConfig){
-    NSL::Logger::info("Start measuring position-space propagators (Hubbard::FermionPropagator)");
+    NSL::Logger::info("Start measuring position-space propagators (Hubbard::FermionPropagator); time slices per block: {}", timeChunk_());
 
     // free theory: phi = 0, source time 0
     phi_ = Type(0);
@@ -547,7 +542,7 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureEigenbasis(NSL::size_t startConfig){
-    NSL::Logger::info("Start measuring hopping-eigenbasis projected propagators (Hubbard::FermionPropagator)");
+    NSL::Logger::info("Start measuring hopping-eigenbasis projected propagators (Hubbard::FermionPropagator); time slices per block: {}", timeChunk_());
     setupEigenbasis_();
 
     // free theory: phi = 0, source time 0
@@ -564,7 +559,7 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureK(NSL::size_t startConfig){
-    NSL::Logger::info("Start measuring momentum-projected propagators (Hubbard::FermionPropagator)");
+    NSL::Logger::info("Start measuring momentum-projected propagators (Hubbard::FermionPropagator); time slices per block: {}", timeChunk_());
 
     NSL::Tensor<Type> w = wallSources_();
     writeMomentumMeta_(w);
@@ -584,39 +579,35 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureDiagonal(){
-    NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
-    NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
+    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+    const NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
 
     // t=0 term
     { auto s = NSL::LinAlg::solve(SIGMA_V_(0,NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(0,NSL::Ellipsis())), false);
       NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
       std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
+    { auto U0 = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
+      auto T0 = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
+      corr_(0,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(U0, T0); }
 
-    invAp1F_Ut_(0,NSL::Ellipsis()) = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
-    invAp1F_Tt_(0,NSL::Ellipsis()) = NSL::LinAlg::adjoint_view(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
-
-    corr_(0,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(invAp1F_Ut_(0,NSL::Ellipsis()),invAp1F_Tt_(0,NSL::Ellipsis()));
-
-    vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(PI_V_(NSL::Slice(0,Nt-1),NSL::Ellipsis()),SIGMA_U_(NSL::Slice(1,Nt),NSL::Ellipsis()));
-    vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) *= PI_D_(NSL::Slice(0,Nt-1),NSL::Ellipsis()).expand_view(Nx,2);
-    vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) *= SIGMA_D_(NSL::Slice(1,Nt),NSL::Ellipsis()).expand_view(Nx,1);
-
-    if (!this->hfm_.stabilityMethod.compare("SVD")) {
-	   std::tie( uut_,ddt_,vvt_ ) = NSL::LinAlg::svd(vut_);
-	} else { //(!this->hfm_.stabilityMethod.compare("QR")) {
-	   std::tie( uut_,ddt_,vvt_ ) = PropagatorTools::udt(vut_);
-	}
-
-    Fk_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(PI_U_(NSL::Slice(0,Nt-1),NSL::Ellipsis()),uut_(NSL::Slice(1,Nt),NSL::Ellipsis()));
-    Fk_Dt_(NSL::Slice(1,Nt),NSL::Ellipsis()) = ddt_(NSL::Slice(1,Nt),NSL::Ellipsis());
-	Fk_Vt_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vvt_(NSL::Slice(1,Nt),NSL::Ellipsis()),SIGMA_V_(NSL::Slice(1,Nt),NSL::Ellipsis()));
-    { auto s = NSL::LinAlg::solve(Fk_Vt_(NSL::Slice(1,Nt),NSL::Ellipsis()), NSL::LinAlg::adjoint_view(Fk_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis())), false);
-      NSL::LinAlg::add_diagonal(s, Fk_Dt_(NSL::Slice(1,Nt),NSL::Ellipsis()));
-      std::tie( Qnewtt_, Dnewtt_, Vnewtt_ ) = PropagatorTools::udt( s ); }
-    invAp1F_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnewtt_, Fk_Vt_(NSL::Slice(1,Nt),NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnewtt_));
-    invAp1F_Tt_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::adjoint_view(NSL::LinAlg::mat_mul( Fk_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()), Qnewtt_ ));
-    
-	corr_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(invAp1F_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()),invAp1F_Tt_(NSL::Slice(1,Nt),NSL::Ellipsis()));
+    // t>0 terms, independent per slice t: blocks [a, b) of SIGMA(t) and PI(t-1)
+    const NSL::size_t chunk = timeChunk_();
+    for (NSL::size_t a = 1; a < Nt; a += chunk) {
+        const NSL::size_t b = std::min(Nt, a + chunk);
+        const NSL::Slice S(a, b), P(a - 1, b - 1);
+        auto vut = NSL::LinAlg::mat_mul(PI_V_(P,NSL::Ellipsis()), SIGMA_U_(S,NSL::Ellipsis()));
+        vut *= PI_D_(P,NSL::Ellipsis()).expand_view(Nx,2);
+        vut *= SIGMA_D_(S,NSL::Ellipsis()).expand_view(Nx,1);
+        auto [uut, ddt, vvt] = factor_(vut);
+        auto FkU = NSL::LinAlg::mat_mul(PI_U_(P,NSL::Ellipsis()), uut);
+        auto FkV = NSL::LinAlg::mat_mul(vvt, SIGMA_V_(S,NSL::Ellipsis()));
+        auto s = NSL::LinAlg::solve(FkV, NSL::LinAlg::adjoint_view(FkU), false);
+        NSL::LinAlg::add_diagonal(s, ddt);
+        auto [Qtt, Dtt, Vtt] = PropagatorTools::udt( s );
+        auto Ut = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vtt, FkV) , NSL::LinAlg::diag_embed(1./Dtt));
+        auto Tt = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( FkU, Qtt ));
+        corr_(S,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(Ut, Tt);
+    }
 } // measureDiagonal()
 
 template<
@@ -625,46 +616,33 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureRow(NSL::size_t tsrc){
-    NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
 
     // t=0 term
     { auto s = NSL::LinAlg::solve(SIGMA_V_(0,NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(0,NSL::Ellipsis())), false);
       NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
       std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
+    { auto U0 = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
+      auto T0 = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
+      corr_(tsrc,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(U0, T0); }
 
-    invAp1F_Ut_(0,NSL::Ellipsis()) = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
-    invAp1F_Tt_(0,NSL::Ellipsis()) = NSL::LinAlg::adjoint_view(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
-
-    corr_(tsrc,NSL::Ellipsis()) = NSL::LinAlg::mat_mul( invAp1F_Ut_(0,NSL::Ellipsis()),invAp1F_Tt_(0,NSL::Ellipsis()) );
-
-    // t>0 terms
-    vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint(PI_U_(NSL::Slice(0,Nt-1),NSL::Ellipsis())),NSL::LinAlg::solve(SIGM\
-A_V_(NSL::Slice(1,Nt),NSL::Ellipsis()),NSL::LinAlg::diag_embed(1./SIGMA_D_(NSL::Slice(1,Nt),NSL::Ellipsis()))));
-    vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) + NSL::LinAlg::mat_mul(NSL::LinAlg::mat_mul(NSL::LinAlg::diag_embed(P\
-I_D_(NSL::Slice(0,Nt-1),NSL::Ellipsis())),PI_V_(NSL::Slice(0,Nt-1),NSL::Ellipsis())),SIGMA_U_(NSL::Slice(1,Nt),NSL::Ellipsis()));
-
-    if (!this->hfm_.stabilityMethod.compare("SVD")) {
-           std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::svd(vut_);
-    } else { // (!this->hfm_.stabilityMethod.compare("QR")) {
-           std::tie( Qnewt_, Dnewt_, Vnewt_ ) = PropagatorTools::udt(vut_);
+    // t>0 terms, independent per slice t: blocks [a, b) of SIGMA(t) and PI(t-1)
+    const NSL::size_t chunk = timeChunk_();
+    for (NSL::size_t a = 1; a < Nt; a += chunk) {
+        const NSL::size_t b = std::min(Nt, a + chunk);
+        const NSL::Slice S(a, b), P(a - 1, b - 1);
+        auto vut = NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint(PI_U_(P,NSL::Ellipsis())),
+                                        NSL::LinAlg::solve(SIGMA_V_(S,NSL::Ellipsis()),NSL::LinAlg::diag_embed(1./SIGMA_D_(S,NSL::Ellipsis()))));
+        vut = vut + NSL::LinAlg::mat_mul(NSL::LinAlg::mat_mul(NSL::LinAlg::diag_embed(PI_D_(P,NSL::Ellipsis())),PI_V_(P,NSL::Ellipsis())),SIGMA_U_(S,NSL::Ellipsis()));
+        auto [Q, D, V] = factor_(vut);
+        auto Ut = NSL::LinAlg::mat_mul(SIGMA_U_(S,NSL::Ellipsis()),NSL::LinAlg::solve(V,NSL::LinAlg::diag_embed(1./D)));
+        auto Tt = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( PI_U_(P,NSL::Ellipsis()), Q));
+        for (NSL::size_t t = a; t < b; ++t) {
+            const NSL::size_t tt = (t+tsrc)%Nt;
+            auto G = NSL::LinAlg::mat_mul(Ut(t-a,NSL::Ellipsis()),Tt(t-a,NSL::Ellipsis()));
+            if (tt > tsrc) { corr_(tt,NSL::Ellipsis()) = -G; } else { corr_(tt,NSL::Ellipsis()) = G; }
+        }
     }
-
-    invAp1F_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(SIGMA_U_(NSL::Slice(1,Nt),NSL::Ellipsis()),NSL::LinAlg::solve(Vnewt_(NSL::Slice(\
-1,Nt),NSL::Ellipsis()),NSL::LinAlg::diag_embed(1./Dnewt_(NSL::Slice(1,Nt),NSL::Ellipsis()))));
-    invAp1F_Tt_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( PI_U_(NSL::Slice(0,Nt-1),NSL::Ellipsis()), Qnewt_(NSL::Sli\
-ce(1,Nt),NSL::Ellipsis())));
-
-    for (int t=1;t<Nt;t++){ // t>0 terms
-
-      if((t+tsrc)%Nt > tsrc ) {
-        corr_((t+tsrc)%Nt,NSL::Ellipsis()) = -NSL::LinAlg::mat_mul(invAp1F_Ut_(t,NSL::Ellipsis()),invAp1F_Tt_(t,NSL::Ellipsis()));
-      } else {
-        corr_((t+tsrc)%Nt,NSL::Ellipsis()) =  NSL::LinAlg::mat_mul(invAp1F_Ut_(t,NSL::Ellipsis()),invAp1F_Tt_(t,NSL::Ellipsis()));
-      }
-
-    }
-    // do something and store in corr_
-
 } // measureRow(tsrc)
 
 template<
@@ -673,48 +651,33 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureColumn(NSL::size_t tsrc){
-    NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
-
+    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
 
     // t=0 term
     { auto s = NSL::LinAlg::solve(SIGMA_V_(0,NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(0,NSL::Ellipsis())), false);
       NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
       std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
+    { auto U0 = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
+      auto T0 = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
+      corr_(tsrc,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(U0, T0); }
 
-    invAp1F_Ut_(0,NSL::Ellipsis()) = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
-    invAp1F_Tt_(0,NSL::Ellipsis()) = NSL::LinAlg::adjoint_view(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
-
-    corr_(tsrc,NSL::Ellipsis()) = NSL::LinAlg::mat_mul( invAp1F_Ut_(0,NSL::Ellipsis()),invAp1F_Tt_(0,NSL::Ellipsis()) );
-
-    // t>0
-    vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(NSL::LinAlg::solve(PI_V_(NSL::Slice(0,Nt-1),NSL::Ellipsis()), NSL::LinAlg::adjoint(\
-SIGMA_U_(NSL::Slice(1,Nt),NSL::Ellipsis())), false ),NSL::LinAlg::diag_embed(1./PI_D_(NSL::Slice(0,Nt-1),NSL::Ellipsis())));
-    vut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = vut_(NSL::Slice(1,Nt),NSL::Ellipsis())+ NSL::LinAlg::mat_mul(NSL::LinAlg::mat_mul(NSL::LinAlg::diag_embe\
-d(SIGMA_D_(NSL::Slice(1,Nt),NSL::Ellipsis())),SIGMA_V_(NSL::Slice(1,Nt),NSL::Ellipsis())),PI_U_(NSL::Slice(0,Nt-1),NSL::Ellipsis()));
-
-   if (!this->hfm_.stabilityMethod.compare("SVD")) {
-           std::tie( Qnewt_, Dnewt_, Vnewt_ ) = NSL::LinAlg::svd(vut_); 
-    } else { // (!this->hfm_.stabilityMethod.compare("QR")) {
-           std::tie( Qnewt_, Dnewt_, Vnewt_ ) = PropagatorTools::udt(vut_);
-    }
-
-
-    invAp1F_Ut_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::mat_mul(PI_U_(NSL::Slice(0,Nt-1),NSL::Ellipsis()),NSL::LinAlg::solve(Vnewt_(NSL::Sli\
-ce(1,Nt),NSL::Ellipsis()),NSL::LinAlg::diag_embed(1./Dnewt_(NSL::Slice(1,Nt),NSL::Ellipsis()))));
-    invAp1F_Tt_(NSL::Slice(1,Nt),NSL::Ellipsis()) = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SIGMA_U_(NSL::Slice(1,Nt),NSL::Ellipsis()), Qnewt_(NSL\
-::Slice(1,Nt),NSL::Ellipsis())));
-
-    for (int t=1;t<Nt;t++){ // t>0 terms
-
-        if((t+tsrc)%Nt > tsrc){
-            corr_((t+tsrc)%Nt,NSL::Ellipsis()) =  NSL::LinAlg::mat_mul(invAp1F_Ut_(t,NSL::Ellipsis()),invAp1F_Tt_(t,NSL::Ellipsis()));
-        } else {
-            corr_((t+tsrc)%Nt,NSL::Ellipsis()) = -NSL::LinAlg::mat_mul(invAp1F_Ut_(t,NSL::Ellipsis()),invAp1F_Tt_(t,NSL::Ellipsis()));
+    // t>0 terms, independent per slice t: blocks [a, b) of SIGMA(t) and PI(t-1)
+    const NSL::size_t chunk = timeChunk_();
+    for (NSL::size_t a = 1; a < Nt; a += chunk) {
+        const NSL::size_t b = std::min(Nt, a + chunk);
+        const NSL::Slice S(a, b), P(a - 1, b - 1);
+        auto vut = NSL::LinAlg::mat_mul(NSL::LinAlg::solve(PI_V_(P,NSL::Ellipsis()), NSL::LinAlg::adjoint(SIGMA_U_(S,NSL::Ellipsis())), false ),
+                                        NSL::LinAlg::diag_embed(1./PI_D_(P,NSL::Ellipsis())));
+        vut = vut + NSL::LinAlg::mat_mul(NSL::LinAlg::mat_mul(NSL::LinAlg::diag_embed(SIGMA_D_(S,NSL::Ellipsis())),SIGMA_V_(S,NSL::Ellipsis())),PI_U_(P,NSL::Ellipsis()));
+        auto [Q, D, V] = factor_(vut);
+        auto Ut = NSL::LinAlg::mat_mul(PI_U_(P,NSL::Ellipsis()),NSL::LinAlg::solve(V,NSL::LinAlg::diag_embed(1./D)));
+        auto Tt = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SIGMA_U_(S,NSL::Ellipsis()), Q));
+        for (NSL::size_t t = a; t < b; ++t) {
+            const NSL::size_t tt = (t+tsrc)%Nt;
+            auto G = NSL::LinAlg::mat_mul(Ut(t-a,NSL::Ellipsis()),Tt(t-a,NSL::Ellipsis()));
+            if (tt > tsrc) { corr_(tt,NSL::Ellipsis()) = G; } else { corr_(tt,NSL::Ellipsis()) = -G; }
         }
-     
     }
-
-
 } // measureColumn(tsrc)
 
 template<

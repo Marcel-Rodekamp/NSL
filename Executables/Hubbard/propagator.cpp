@@ -17,6 +17,9 @@
  *      every: 4                   optional, default 1: measure only the configurations whose ID is a
  *                                 multiple of this number (a fixed grid, so --config and reruns do
  *                                 not shift it; components already in the file are kept)
+ *      timeChunk: 16              optional: time slices per block in the propagator's t > 0 steps
+ *                                 (default: blocks of at most 512 MiB per (block, Nx, Nx) tensor; only
+ *                                 memory and speed change, not the result)
  *      QR: device                 optional, GPU runs only: where the UDT factorisations happen, device
  *                                 (CUDA, columns pre-scaled, default; a non-finite result is recomputed
  *                                 on the host) or host (LAPACK). See PropagatorTools::udt.
@@ -286,6 +289,7 @@ int propagator(NSL::Parameter & params){
     }
 
     params["Number Time Sources"] = meas["Number Time Sources"] ? meas["Number Time Sources"].as<NSL::size_t>() : NSL::size_t(1);
+    if (present(meas["timeChunk"])) { params["time chunk"] = meas["timeChunk"].as<NSL::size_t>(); }
 
     // where the UDT factorisations of a GPU run happen (PropagatorTools::udt)
     if (present(meas["QR"])) {
