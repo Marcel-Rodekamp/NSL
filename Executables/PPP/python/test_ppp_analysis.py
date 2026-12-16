@@ -187,6 +187,45 @@ def main(argv):
     check(res, "reweight: mean = ratio (second order)", np.abs(P.mean(0) - num.sum(0) / w.sum()).max(), 1e-3)
     check(res, "reweight: weights 1 leave the bins unchanged", float(pa.reweight(num, np.ones(50)) is not num), 0.5)
 
+    # wick_bins: vacuum product subtracted per leave-one-out sample (review R3, F2); duck-typed chains
+    class FakeWick:
+        def __init__(self, w, C, E):
+            self.w, self.C, self.E = w, C, E
+
+        def rebin(self, binsize):
+            return 1
+
+        def weights(self, rebin=1):
+            return self.w
+
+        def correlator(self, sector, rebin=1, t=None):
+            return self.C if t is None else self.C[:, t]
+
+        def expectation(self, sector, rebin=1):
+            return self.E
+    fake = []
+    for _ in range(2):
+        wk = rng.uniform(0.5, 1.5, 40)
+        fake.append(FakeWick(wk, (rng.normal(1.0, 0.3, (40, 3, 2, 2)) + 0j) * wk[:, None, None, None],
+                             (rng.normal(0.5, 0.2, (40, 2, 2)) + 0j) * wk[:, None, None]))
+    Wf = np.concatenate([f.w for f in fake])
+    Cf, Ef = np.concatenate([f.C for f in fake]), np.concatenate([f.E for f in fake])
+    rE = pa.ratio_loo(Ef, Wf)
+    want = pa.ratio_loo(Cf, Wf) - np.einsum("bi,bj->bij", rE[:, 0], rE[:, 1])[:, None]
+    B = pa.wick_bins(fake, "s", 10, subtract_vacuum=True, real=False)
+    check(res, "wick_bins: vacuum subtracted per leave-one-out sample", np.abs(pa.jackknife(B) - want).max(), 1e-12)
+    check(res, "wick_bins: one slice = the same pseudo-bins",
+          np.abs(pa.wick_bins(fake, "s", 10, t=1, subtract_vacuum=True, real=False) - B[:, 1]).max(), 1e-12)
+    check(res, "wick_bins: no subtraction = reweight", np.abs(pa.wick_bins(fake, "s", 10, real=False)
+                                                               - pa.reweight(Cf, Wf)).max(), 1e-12)
+    check(res, "pseudo_bins: weights 1 give the bins back",
+          np.abs(pa.pseudo_bins(pa.ratio_loo(Cf, np.ones(len(Cf)))) - Cf).max(), 1e-12)
+    pa.fit_exp.masked = 0
+    cm = np.exp(-0.5 * 0.25 * np.arange(10))
+    cm[5] = -1.0
+    pa.fit_exp(cm, 0.01 * np.abs(cm), 0.25, (2, 8))
+    check(res, "fit_exp: a non-positive point is left out and counted", abs(pa.fit_exp.masked - 1), 0.5)
+
     # bridge link: Lambda from G(b, b) = mean of the determinant ratios |det M_p(phi + c_k)|^2 / |det M_p(phi)|^2
     import ppp_ed
     import ppp_reduce

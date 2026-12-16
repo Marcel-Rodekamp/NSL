@@ -126,6 +126,27 @@ def reweight(num, w):
     return n * r.mean(axis=0)[None] - (n - 1) * r
 
 
+def ratio_loo(num, w):
+    """leave-one-out ratio estimates r_(j) = (sum_b num_b - num_j) / (sum_b w_b - w_j), (n, ...) (num: bins of
+    weight * O, w: bins of the weight; weights all 1: the plain leave-one-out means)."""
+    num, w = np.asarray(num), np.asarray(w)
+    if not np.iscomplexobj(w):
+        w = w.astype(float)
+    if len(w) != len(num):
+        raise ValueError(f"{len(num)} bins but {len(w)} weights")
+    n = len(w)
+    return (num.sum(axis=0)[None] - num) / (w.sum() - w).reshape((n,) + (1,) * (num.ndim - 1))
+
+
+def pseudo_bins(loo):
+    """pseudo-bins p_j = n mean_k s_(k) - (n - 1) s_(j) whose leave-one-out means are the given leave-one-out
+    estimates s_(j) exactly (as in reweight), so that jackknife() of them reproduces any function evaluated per
+    leave-one-out sample."""
+    loo = np.asarray(loo)
+    n = len(loo)
+    return n * loo.mean(axis=0)[None] - (n - 1) * loo
+
+
 def default_binsize(chains, target=200):
     """bin size (configurations) for about `target` jackknife bins over a run's WickChains: bins never cross
     chains, so the size divides the shortest chain into round(target / n_chains) bins (at least one), rounded
@@ -546,10 +567,14 @@ def orbital_selection(run, cls, kind):
 
 
 def fit_exp(c, err, delta, window):
-    """fit c(t) = Z exp(-E t delta) on t in [window[0], window[1]] (uncorrelated weights); returns (E, Z)"""
+    """fit c(t) = Z exp(-E t delta) on t in [window[0], window[1]] (uncorrelated weights); returns (E, Z).
+    Points with c <= 0, non-finite c or err <= 0 are left out and counted in fit_exp.masked, a running total that
+    callers reset and report (inside a jackknife a fluctuating point can drop out of one sample; review R3, F4);
+    with fewer than 2 points left: (nan, nan)."""
     t = np.arange(window[0], window[1] + 1)
     y, s = np.asarray(c)[t], np.asarray(err)[t]
     mask = (y > 0) & np.isfinite(y) & (s > 0)
+    fit_exp.masked += int((~mask).sum())
     if mask.sum() < 2:
         return np.nan, np.nan
     t, y, s = t[mask], y[mask], s[mask]
@@ -558,6 +583,9 @@ def fit_exp(c, err, delta, window):
     Amat = np.vstack([np.ones_like(t, dtype=float), -t * delta]).T
     coef = np.linalg.lstsq(Amat * np.sqrt(w)[:, None], np.log(y) * np.sqrt(w), rcond=None)[0]
     return coef[1], np.exp(coef[0])
+
+
+fit_exp.masked = 0
 
 
 def signal_window(c, err, window, max_rel_err):
@@ -915,13 +943,21 @@ class WickChain:
 
 def wick_bins(chains, sector, binsize, t=None, subtract_vacuum=False, real=True):
     """reweighted pseudo-bins of a sector's correlator matrix over the chains of a run, (nbins, Nt, n, n) (or
-    (nbins, n, n) at time slice t). subtract_vacuum: subtract <O_i><O_j^+> with the ensemble averages (operators with
-    the quantum numbers of the vacuum). real: the real part, symmetrized (Hermitian operator bases at mu = 0)."""
+    (nbins, n, n) at time slice t). subtract_vacuum: subtract <O_i><O_j^+> (operators with the quantum numbers of the
+    vacuum) per jackknife sample, C_(j) - <O_i>_(j) <O_j^+>_(j) with leave-one-out ratios, so that the fluctuation
+    of the subtracted product and its correlation with C enter the errors (review R3, F2; until 2026-12-17 the
+    product of the full-sample means was subtracted, which left both out). real: the real part, symmetrized
+    (Hermitian operator bases at mu = 0). The symmetric part drops a real antisymmetric O(delta) piece (the split
+    transfer matrix is not Hermitian; review R3, F3): energies are unaffected."""
     w = np.concatenate([c.weights(c.rebin(binsize)) for c in chains])
-    C = reweight(np.concatenate([c.correlator(sector, c.rebin(binsize), t) for c in chains]), w)
+    num = np.concatenate([c.correlator(sector, c.rebin(binsize), t) for c in chains])
     if subtract_vacuum:
-        ex = reweight(np.concatenate([c.expectation(sector, c.rebin(binsize)) for c in chains]), w).mean(axis=0)
-        C = C - np.outer(ex[0], ex[1])
+        rC = ratio_loo(num, w)
+        rE = ratio_loo(np.concatenate([c.expectation(sector, c.rebin(binsize)) for c in chains]), w)
+        outer = np.einsum("bi,bj->bij", rE[:, 0], rE[:, 1])
+        C = pseudo_bins(rC - outer.reshape((len(w),) + (1,) * (rC.ndim - 3) + outer.shape[1:]))
+    else:
+        C = reweight(num, w)
     if real:
         C = np.real(C)
         C = 0.5 * (C + np.swapaxes(C, -1, -2))
