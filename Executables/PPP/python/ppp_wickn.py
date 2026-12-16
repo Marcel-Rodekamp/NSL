@@ -442,6 +442,22 @@ def _det_derivative(M, D):
     return out
 
 
+def _cofactors(M):
+    """C[..., a, b] = (-1)^(a + b) det(M without row a and column b) over the last two axes, so that
+    d/dl det(M + l D) at l = 0 = sum_ab C[..., a, b] D[..., a, b] (exact also for singular M)"""
+    k = M.shape[-1]
+    if k == 1:
+        return np.ones_like(M)
+    C = np.empty_like(M)
+    r = np.arange(k)
+    for a in range(k):
+        ra = r[r != a]
+        for b in range(k):
+            cb = r[r != b]
+            C[..., a, b] = (-1) ** (a + b) * batched_det(M[..., ra[:, None], cb[None, :]])
+    return C
+
+
 def _gather3(Z, blk, sl):
     """contraction matrices (P, n_src, nT, ntau, k, k) of one spin block of the term pairs sl, or None if k = 0"""
     types, a, b = (x[sl] for x in blk)
@@ -483,29 +499,44 @@ def correlator3(plan, F, B, E, sources, Ts, xs, consts=None, average=True, chunk
     valid = (tau[None, :] > 0) & (tau[None, :] < Tarr[:, None])             # (nT, ntau)
     consts = np.zeros(len(xs)) if consts is None else np.asarray(consts, complex)
     out = np.zeros((plan.n_i * plan.n_j, len(xs), n_src, nT, ntau), complex)
-    for x, X in enumerate(xs):
-        X = np.asarray(X)
-        # loop: <X> = 2 sum_ab x_ab <c^+_a c_b> + const, <c^+_a c_b> = delta_ab - E[b, a]
-        loop = 2 * (np.trace(X) - np.einsum("ab,kuba->ku", X, E_ins)) + consts[x]           # (n_src, ntau)
-        loop = loop[:, None, :]
-        d_ss = G_snk_ins @ X @ G_ins_src
-        d_rr = G_src_ins @ X @ G_ins_snk
-        d_s = G_snk_ins @ X @ G_ins_snk
-        d_r = G_src_ins @ X @ G_ins_src
-        Zd = np.ascontiguousarray(np.moveaxis(np.stack([d_ss, d_rr, d_s, d_s, d_r, d_r]), (4, 5), (1, 2)))
+    # The operators index only their own orbitals (< mo) of the blocks, so the X-dependent blocks are needed there
+    # only; X itself runs over all m. Insertions in batches of at most ~256 MB of such blocks: per batch and term
+    # group the determinants and cofactors (d/dl det(M + l D) = sum_ab cof(M)_ab D_ab) are formed once for every X.
+    mo = max([1] + [int(blk[n].max()) + 1 for g in plan.groups.values() for blk in g[2:] for n in (1, 2)
+                    if blk[n].size])
+    batch = max(1, int(2 ** 28 // (6 * mo * mo * n_src * nT * ntau * 16)))
+    for x0 in range(0, len(xs), batch):
+        xb = range(x0, min(len(xs), x0 + batch))
+        loops, Zds = [], []
+        for x in xb:
+            X = np.asarray(xs[x])
+            # loop: <X> = 2 sum_ab x_ab <c^+_a c_b> + const, <c^+_a c_b> = delta_ab - E[b, a]
+            loops.append((2 * (np.trace(X) - np.einsum("ab,kuba->ku", X, E_ins)) + consts[x])[:, None, :])
+            d_ss = G_snk_ins[..., :mo, :] @ X @ G_ins_src[..., :mo]
+            d_rr = G_src_ins[..., :mo, :] @ X @ G_ins_snk[..., :mo]
+            d_s = G_snk_ins[..., :mo, :] @ X @ G_ins_snk[..., :mo]
+            d_r = G_src_ins[..., :mo, :] @ X @ G_ins_src[..., :mo]
+            Zds.append(np.ascontiguousarray(np.moveaxis(np.stack([d_ss, d_rr, d_s, d_s, d_r, d_r]), (4, 5), (1, 2))))
         for ks, (coef, idx, up, down) in plan.groups.items():
             for lo in range(0, len(coef), chunk):
                 sl = slice(lo, lo + chunk)
+                P = len(coef[sl])
                 Mu, Md = _gather3(Z2, up, sl), _gather3(Z2, down, sl)
                 du = 1.0 if Mu is None else batched_det(Mu)
                 dd = 1.0 if Md is None else batched_det(Md)
-                val = loop * du * dd
-                if Mu is not None:
-                    val = val + _det_derivative(Mu, _gather3(Zd, up, sl)) * dd
-                if Md is not None:
-                    val = val + du * _det_derivative(Md, _gather3(Zd, down, sl))
-                val = np.broadcast_to(val, (len(coef[sl]), n_src, nT, ntau))
-                np.add.at(out[:, x], idx[sl], coef[sl, None, None, None] * val)
+                cu = None if Mu is None else _cofactors(Mu)
+                cd = None if Md is None else _cofactors(Md)
+                vals = np.empty((P, len(xb), n_src, nT, ntau), complex)
+                for ix in range(len(xb)):
+                    val = loops[ix] * du * dd
+                    if cu is not None:
+                        val = val + (cu * _gather3(Zds[ix], up, sl)).sum(axis=(-2, -1)) * dd
+                    if cd is not None:
+                        val = val + du * (cd * _gather3(Zds[ix], down, sl)).sum(axis=(-2, -1))
+                    vals[:, ix] = val
+                S = np.zeros((out.shape[0], P), np.result_type(coef, float))   # term pair -> (i, j), with coef
+                S[idx[sl], np.arange(P)] = coef[sl]
+                out[:, x0:x0 + len(xb)] += np.tensordot(S, vals, axes=(1, 0))
     out = np.where(valid[None, None, None], out, 0)
     out = np.moveaxis(out.reshape(plan.n_i, plan.n_j, len(xs), n_src, nT, ntau), 2, 1)   # (i, x, j, k, T, tau)
     return out.mean(axis=3) if average else out

@@ -18,6 +18,10 @@
      at large beta (thermal terms ~1e-12): two-point matrices, one-point functions, three-point functions and the
      identity-sink term, operators on a partial complex window, X a complex site-basis one-body operator plus a
      constant
+  e. site insertions of ppp_reduce_three.py from three_point_ground on the butadiene dimer (two generators): the site
+     densities n_i - 1 obey C3(site g(i)) = chi(g) C3(site i), the orbit projections give the C3 of their first site (and
+     the identity-sink term for the vacuum channel), sum_i x_i n_i gives the dipole, <n_i - 1> = 0, and nothing connects sectors of the
+     same C
 """
 
 import os
@@ -282,8 +286,63 @@ def part_d(results):
         results[f"d three_point_ground, beta={beta:g} Nt={Nt}: {k}"] = (v, 1e-9)
 
 
+def part_e(results):
+    """site insertions of ppp_reduce_three (site_<i> = n_i - 1, orbit_<i> its projection) from the exact
+    three_point_ground on the butadiene dimer (two generators, two orbits of four sites)"""
+    import tempfile
+    import ppp_reduce_three as r3
+    K, V, pos = _lattice("butadiene", 2, 0.125)
+    n = len(K)
+    lam, W = np.linalg.eigh(K)
+    Vw, eps = W[:, ::-1], -lam[::-1]
+    channels, gens = po.build_channels(Vw, eps, pos, K, V, ("exciton", "tt"), (0,), nmax=3)
+    model = ppp_ed.PPP(K, V, 8.0, 16)
+    Ts, n_two = [3, 5], 4
+    source = "q0_2S0_2M0_p-+_C-"
+    sinks = ["q0_2S0_2M0_p++_C+", "q0_2S0_2M0_p+-_C+", "q0_2S0_2M0_p-+_C-"]   # vacuum channel, another C+, same C
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "ops.h5")
+        po.write(path, channels, gens, Vw)
+        sectors, _, Vops = wn.load_operator_set(path)
+        fock, xfock = ppp_ed.WindowFock(model, Vops), ppp_ed.WindowFock(model, np.eye(n))
+        for sink in sinks:
+            group = r3.parity_group(pos, K, V, path, sink, source)
+            ins = r3.site_insertions(pos, True, [], n, range(n), group)
+            names = [x for x, _, _ in ins]
+            xops = [wn.Operator([(A[x, y], ((1, s_, x), (0, s_, y))) for x in range(n) for y in range(n)
+                                 for s_ in (0, 1) if A[x, y] != 0]) for _, A, _ in ins]
+            ex = ppp_ed.three_point_ground(model, fock, sectors[sink][1], sectors[source][1], xfock, xops,
+                                           [c for _, _, c in ins], Ts, n_two)
+            c3, xo = ex["c3"], ex["xo"]
+            k = {x: names.index(x) for x in names}
+            scale = max(float(np.max(np.abs(c3[:, k[f"site_{i}"]]))) for i in range(n))
+            tag = f"e {sink} <- {source}"
+            if sink.endswith("_C-"):     # n_i - 1 is C-odd: nothing between sectors of the same C
+                results[f"{tag}: site matrix elements vanish (C), relative to the C+ sink"] = (
+                    scale / results.pop("_scale"), 1e-9)
+                continue
+            results["_scale"] = scale
+            dev_g = max(float(np.max(np.abs(c3[:, k[f"site_{perm[i]}"]] - chi * c3[:, k[f"site_{i}"]])))
+                        for perm, chi in group for i in range(n)) / scale
+            orbits = [x for x in names if x.startswith("orbit_")]
+            dev_o = max(float(np.max(np.abs(c3[:, k[o]] - c3[:, k["site_" + o[6:]]]))) for o in orbits) / scale
+            dev_xo = max(float(np.max(np.abs(xo[k[o]] - xo[k["site_" + o[6:]]]))) for o in orbits)
+            r = pos - pos.mean(axis=0)
+            dev_d = float(np.max(np.abs(sum(r[i, 0] * c3[:, k[f"site_{i}"]] for i in range(n))
+                                        - c3[:, k["dipole_x"]]))) / scale
+            results[f"{tag}: C3(site g(i)) = chi(g) C3(site i), {len(group)} elements"] = (dev_g, 1e-9)
+            results[f"{tag}: C3(orbit i) = C3(site i), {len(orbits)} orbits"] = (dev_o, 1e-9)
+            if sink == sinks[0]:      # the vacuum term belongs to the vacuum channel (elsewhere <O_i> = 0)
+                results[f"{tag}: identity-sink term <X W^tau O^+>, orbit = site"] = (dev_xo, 1e-9)
+            results[f"{tag}: sum_i x_i C3(site i) = C3(dipole_x)"] = (dev_d, 1e-9)
+            results[f"{tag}: <n_i - 1> = 0 (half filling)"] = (
+                float(max(abs(ex["ox"][k[f"site_{i}"]]) for i in range(n))), 1e-9)
+            results[f"{tag}: signal present (max |C3(site)| > 1e-6)"] = (float(scale < 1e-6), 0.5)
+
+
 def main():
     results = {}
+    part_e(results)
     part_d(results)
     part_b(results)
     part_c(results)
