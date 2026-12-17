@@ -128,6 +128,22 @@ def main(argv):
         check(res, "wick_tail_profile: alpha ~ 6 below, ~ 1.2 beyond tau = 1",
               abs(prof["alpha"][1] / 6 - 1) + abs(prof["alpha"][3] / 1.2 - 1), 0.4)
         check(res, "wick_tail_profile: tau_tail = 1", abs(prof["tau_tail"] - 1.0) + abs(prof["t_tail"] - 4), 1e-12)
+        sel = pa.operator_subset({"s": 3}, select=["s=0,2"])
+        cf, cs = pa.WickChain(paths[0]), pa.WickChain(paths[0], operators=sel)
+        check(res, "WickChain(operators): rows and columns of the matrices",
+              np.abs(cs.correlator("s", 2) - cf.correlator("s", 2)[..., [0, 2], :][..., [0, 2]]).max()
+              + np.abs(cs.correlator("s", 1, 3) - cf.correlator("s", 1, 3)[..., [0, 2], :][..., [0, 2]]).max()
+              + float(cs.sectors["s"]["labels"] != ["a", "c"]) + float(cs.expectation("s").shape[-1] != 2), 1e-15)
+        bad = 0
+        for kw in (dict(nops=0), dict(select=["s=3"]), dict(select=["s=1,1"]), dict(select=["t=0"])):
+            try:
+                pa.operator_subset({"s": 3}, **kw)
+                bad += 1
+            except ValueError:
+                pass
+        check(res, "operator_subset: first N, ranges, refusals",
+              float(list(pa.operator_subset({"s": 3, "u": 1}, nops=2)) != ["s"])
+              + np.abs(pa.operator_subset({"s": 8}, select=["s=0-2,5"])["s"] - [0, 1, 2, 5]).max() + bad, 0.5)
         check(res, "clip_window: ends at t_tail, None if < 3 slices",
               float(pa.clip_window((2, 12), 8) != (2, 8)) + float(pa.clip_window((7, 12), 8) is not None), 0.5)
 

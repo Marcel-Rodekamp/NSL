@@ -883,11 +883,38 @@ def pp_bins(chains, kind, sector, binsize, t=None):
     return 0.5 * (C + np.swapaxes(C, -1, -2))
 
 
+def operator_subset(sizes, nops=None, select=()):
+    """operator subsets per sector for WickChain(operators=...): sizes {sector: number of operators in the file};
+    nops: the first nops operators of every sector (ppp_opset orders them by their non-interacting energy, so the
+    matrices of a set built with --nmax n are exactly the leading n x n block of one built with a larger --nmax);
+    select: strings "SECTOR=SPEC", SPEC comma-separated indices or ranges a-b (inclusive), e.g. "q0_2S0_2M0_p++_C+=0-3,5";
+    they override nops for their sector. Returns {sector: index array} for the sectors that are cut."""
+    out = {}
+    if nops is not None:
+        if nops < 1:
+            raise ValueError(f"nops must be >= 1, not {nops}")
+        out = {s: np.arange(min(nops, n)) for s, n in sizes.items() if n > nops}
+    for item in select:
+        sector, sep, spec = item.partition("=")
+        if not sep or sector not in sizes:
+            raise ValueError(f"select {item!r}: expected SECTOR=SPEC with SECTOR one of the sectors")
+        idx = []
+        for part in spec.split(","):
+            a, dash, b = part.strip().partition("-")
+            idx += list(range(int(a), int(b) + 1)) if dash else [int(a)]
+        if not idx or len(set(idx)) != len(idx) or min(idx) < 0 or max(idx) >= sizes[sector]:
+            raise ValueError(f"select {item!r}: indices must be distinct and in 0..{sizes[sector] - 1}")
+        out[sector] = np.array(idx)
+    return out
+
+
 class WickChain:
     """One file of ppp_reduce_wick.py: full correlator matrices (bins of weight * value) and one-point functions of
-    the operator sectors of an operator set (ppp_wickn)."""
+    the operator sectors of an operator set (ppp_wickn). operators: {sector: index array} (operator_subset) reads
+    only those operators of a sector (rows and columns of the correlator matrices, entries of the one-point
+    functions, labels), so the operator set can be chosen in the analysis from a file reduced with a larger one."""
 
-    def __init__(self, path, discard=0, disconnected="sources"):
+    def __init__(self, path, discard=0, disconnected="sources", operators=None):
         if disconnected not in ("sources", "slices"):
             raise ValueError(f"disconnected must be 'sources' or 'slices', not {disconnected!r}")
         self.path = path
@@ -907,6 +934,16 @@ class WickChain:
                             for s, g in f["sectors"].items()}
         self.skip = -(-int(discard) // self.bin)
         self.nbins = len(self.first_id) - self.skip
+        self.operators = {}
+        for s, idx in (operators or {}).items():
+            if s not in self.sectors:
+                continue                     # the file holds only some sectors (ppp_reduce_wick.py --sectors)
+            idx = np.asarray(idx, int)
+            n = len(self.sectors[s]["labels"])
+            if idx.ndim != 1 or not len(idx) or idx.min() < 0 or idx.max() >= n:
+                raise ValueError(f"{path}: operators of {s} must be indices in 0..{n - 1}")
+            self.operators[s] = idx
+            self.sectors[s]["labels"] = [self.sectors[s]["labels"][i] for i in idx]
 
     def rebin(self, binsize):
         if binsize % self.bin:
@@ -934,11 +971,14 @@ class WickChain:
                 has_shift = node in f
             if has_shift:
                 C = C - self._read(node, rebin, t)
-        return C
+        idx = self.operators.get(sector)
+        return C if idx is None else C[..., idx, :][..., idx]
 
     def expectation(self, sector, rebin=1):
         """bins of weight * (<O_i>, <O_i^+>), (nbins, 2, n)"""
-        return self._read(f"sectors/{sector}/expectation", rebin)
+        E = self._read(f"sectors/{sector}/expectation", rebin)
+        idx = self.operators.get(sector)
+        return E if idx is None else E[..., idx]
 
 
 def wick_bins(chains, sector, binsize, t=None, subtract_vacuum=False, real=True):

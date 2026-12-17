@@ -3,7 +3,8 @@
 
     python ppp_wick_spectrum.py run.yml --ops ops.h5 --wick wick/run_c*.h5 [--binsize B] [--discard D]
                                 [--t0 0.5] [--td 1.0] [--window 0.5 3.0] [--max-rel-err 0.25]
-                                [--tails warn|clip|off] [--sectors ...] [-o report.txt]
+                                [--tails warn|clip|off] [--sectors ...] [--nops N] [--select SECTOR=SPEC ...]
+                                [-o report.txt]
 
 For lattices without an exact reference (ppp_edcheck.py does the same with one). Per sector of the operator set
 (ppp_opset.py), with the vacuum channel's <O_i><O_j^+> subtracted (ppp_analysis.wick_bins):
@@ -15,6 +16,9 @@ For lattices without an exact reference (ppp_edcheck.py does the same with one).
     validation the four-field correlators reached z^2 = 2.5-3 against exact there. --tails warn (default) marks
     states whose fit window reaches beyond tau_tail ("beyond tails"), clip ends the windows at tau_tail, off skips
     the check.
+Operator subsets (chosen in the analysis from files reduced with a larger set): --nops N keeps the first N operators
+of every sector (ppp_opset orders them by their non-interacting energy, so this is the set of --nmax N exactly);
+--select SECTOR=0-3,5 keeps those operators of one sector (indices as in the operator set's labels; overrides --nops).
 Null sectors (ppp_opset --null-test) mix C-odd and C-even operators and are skipped (ppp_edcheck tests them).
 Times (t0, td, window) are imaginary times tau in units of 1/kappa; energies are E/kappa. The report is also
 written as <output>.json.
@@ -46,7 +50,8 @@ def sector_spectrum(name, chains, info, binsize, delta, t0, td, window, max_rel_
         for k, w in enumerate(clipped):
             if w is None:
                 st["E"][k] = st["dE"][k] = np.nan
-    res = dict(sector=name, n=bins.shape[-1], nbins=len(bins), vacuum=vac, labels=info["labels"],
+    res = dict(sector=name, n=bins.shape[-1], nbins=len(bins), vacuum=vac, labels=chains[0].sectors[name]["labels"],
+               operators=(chains[0].operators[name].tolist() if name in chains[0].operators else None),
                E=st["E"].tolist(), dE=st["dE"].tolist(),
                windows=[[w[0] * delta, w[1] * delta] if w else None for w in st["windows"]],
                Eeff=st["Eeff"].tolist(), Eeff_err=st["Eeff_err"].tolist())
@@ -89,6 +94,9 @@ def main(argv=None):
     p.add_argument("--tails", choices=["warn", "clip", "off"], default="warn",
                    help="heavy-tail check: mark (warn) or end (clip) fit windows beyond tau_tail, or skip it (off)")
     p.add_argument("--sectors", nargs="+", default=None)
+    p.add_argument("--nops", type=int, default=None, help="the first N operators of every sector")
+    p.add_argument("--select", nargs="+", default=[], metavar="SECTOR=SPEC",
+                   help="operators of one sector, SPEC comma-separated indices or ranges a-b (overrides --nops)")
     p.add_argument("--samples", action="store_true",
                    help="also write the jackknife samples E_jk (state, bin) per sector to the json; the bins are the same "
                         "in every sector, so differences of energies (e.g. E(S1) - 2E(T1)) get correlated errors")
@@ -99,7 +107,11 @@ def main(argv=None):
         yml = yaml.safe_load(fh)
     info = sector_info(args.ops)
     names = [s for s in sorted(info) if (args.sectors is None or s in args.sectors) and info[s]["blocks"] is None]
-    chains = [pa.WickChain(w, discard=args.discard) for w in args.wick]
+    sel = pa.operator_subset({s: len(info[s]["labels"]) for s in info if info[s]["blocks"] is None}, args.nops, args.select)
+    chains = [pa.WickChain(w, discard=args.discard, operators=sel) for w in args.wick]
+    for s in names:
+        if s in chains[0].sectors and len(chains[0].sectors[s]["labels"]) != len(sel.get(s, info[s]["labels"])):
+            raise SystemExit(f"{s}: {args.wick[0]} and {args.ops} hold different operators")
     delta = chains[0].delta
     nconf = sum(c.nbins * c.bin for c in chains)
     binsize = args.binsize or pa.default_binsize(chains)
@@ -110,7 +122,9 @@ def main(argv=None):
                for s in names]
     head = (f"# {yml['system']['name']}: beta = {yml['system']['beta']}, Nt = {yml['system']['Nt']}, delta = {delta:g};"
             f" {len(chains)} chains, {nconf} configurations, bins of {binsize}; GEVP t0 = {args.t0:g}, td = {args.td:g},"
-            f" window {args.window[0]:g}-{args.window[1]:g} (tau in 1/kappa; energies E/kappa); tails {args.tails}")
+            f" window {args.window[0]:g}-{args.window[1]:g} (tau in 1/kappa; energies E/kappa); tails {args.tails}"
+            + (f"; operators: first {args.nops} per sector" if args.nops else "")
+            + (f"; selected: {' '.join(args.select)}" if args.select else ""))
     text = head + "\n" + report(results)
     print(text)
     if args.output:
@@ -119,7 +133,8 @@ def main(argv=None):
         with open(os.path.splitext(args.output)[0] + ".json", "w") as fh:
             json.dump(dict(yml=args.yml, ops=args.ops, beta=yml["system"]["beta"], Nt=yml["system"]["Nt"], delta=delta,
                            chains=len(chains), n_configs=nconf, binsize=binsize, t0=args.t0, td=args.td,
-                           window=list(args.window), tails=args.tails, results=results), fh, indent=1)
+                           window=list(args.window), tails=args.tails, nops=args.nops, select=args.select,
+                           results=results), fh, indent=1)
     return 0
 
 
