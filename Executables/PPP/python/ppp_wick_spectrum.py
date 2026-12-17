@@ -19,6 +19,7 @@ For lattices without an exact reference (ppp_edcheck.py does the same with one).
 Operator subsets (chosen in the analysis from files reduced with a larger set): --nops N keeps the first N operators
 of every sector (ppp_opset orders them by their non-interacting energy, so this is the set of --nmax N exactly);
 --select SECTOR=0-3,5 keeps those operators of one sector (indices as in the operator set's labels; overrides --nops).
+Sectors of the operator set that the Wick files do not hold (ppp_reduce_wick.py --sectors) are skipped.
 Null sectors (ppp_opset --null-test) mix C-odd and C-even operators and are skipped (ppp_edcheck tests them).
 Times (t0, td, window) are imaginary times tau in units of 1/kappa; energies are E/kappa. The report is also
 written as <output>.json.
@@ -109,6 +110,10 @@ def main(argv=None):
     names = [s for s in sorted(info) if (args.sectors is None or s in args.sectors) and info[s]["blocks"] is None]
     sel = pa.operator_subset({s: len(info[s]["labels"]) for s in info if info[s]["blocks"] is None}, args.nops, args.select)
     chains = [pa.WickChain(w, discard=args.discard, operators=sel) for w in args.wick]
+    missing = [x for x in names if x not in chains[0].sectors]
+    if args.sectors is not None and missing:
+        raise SystemExit(f"sectors not in {args.wick[0]}: {' '.join(missing)}")
+    names = [x for x in names if x in chains[0].sectors]     # files reduced with --sectors hold only some sectors
     for s in names:
         if s in chains[0].sectors and len(chains[0].sectors[s]["labels"]) != len(sel.get(s, info[s]["labels"])):
             raise SystemExit(f"{s}: {args.wick[0]} and {args.ops} hold different operators")
