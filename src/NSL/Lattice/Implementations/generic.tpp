@@ -57,23 +57,22 @@ void NSL::Lattice::Generic<Type>::init_(const YAML::Node &system)
         }
     }
 
-    int n1,n2;
-    if (system["system"]["hopping"].size() > 1) { 
-       for (int i=0; i< system["system"]["adjacency"].size();i++){
-         n1 = system["system"]["adjacency"][i][0].as<int>();
-         n2 = system["system"]["adjacency"][i][1].as<int>();
-         this->hops_(n1,n2) = kappa * system["system"]["hopping"][i].as<double>();
-         this->hops_(n2,n1) = kappa * system["system"]["hopping"][i].as<double>();
-       }
-     } else {
-       double hh = system["system"]["hopping"].as<double>();
-       for (int i=0; i< system["system"]["adjacency"].size();i++){
-         n1 = system["system"]["adjacency"][i][0].as<int>();
-         n2 = system["system"]["adjacency"][i][1].as<int>();
-         this->hops_(n1,n2) = kappa * hh;
-         this->hops_(n2,n1) = kappa * hh;
-       }
-     }
+    // `system: hopping`: one hopping per bond (a list, also for a single bond), or one number for all bonds. Decided by
+    // the node type, not by the length: a one-bond list (two sites) is a list of size 1 (as in python/ppp_ed.py).
+    const YAML::Node adjacency = system["system"]["adjacency"];
+    const YAML::Node hopping = system["system"]["hopping"];
+    if (hopping.IsSequence() && hopping.size() != adjacency.size()) {
+        throw std::runtime_error("NSL::Lattice::Generic: `system: hopping` lists " + std::to_string(hopping.size())
+            + " hoppings for " + std::to_string(adjacency.size()) + " bonds of `system: adjacency`; give one per bond or "
+            "one number for all");
+    }
+    for (std::size_t i = 0; i < adjacency.size(); ++i) {
+        const int n1 = adjacency[i][0].as<int>();
+        const int n2 = adjacency[i][1].as<int>();
+        const double h = hopping.IsSequence() ? hopping[i].as<double>() : hopping.as<double>();
+        this->hops_(n1,n2) = kappa * h;
+        this->hops_(n2,n1) = kappa * h;
+    }
 
     this->compute_adjacency();
 
