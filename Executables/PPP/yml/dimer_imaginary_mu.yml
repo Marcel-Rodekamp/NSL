@@ -22,7 +22,7 @@ system:
   - [1.0, 0.0, 0.0]
   adjacency:
   - [0, 1]
-  hopping: 1                    # one number for all bonds (a list with a single entry is not read correctly)
+  hopping: 1                    # one number for all bonds, or a list with one per bond
 
 PPP:
   form: onsite                  # Hubbard model: V = U on site
