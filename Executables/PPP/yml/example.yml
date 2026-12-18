@@ -14,6 +14,8 @@ system:
   beta: 4                       # required; inverse temperature
   U: 3.3333333333333335         # required; on-site interaction (here 8 eV / 2.4 eV)
   mu: 0                         # chemical potential [0]
+  imaginary mu: 0               # imaginary part x of the chemical potential, mu + i x [0]; a real field shift, no phase.
+                                # Results depend on theta = beta x, period 2 pi (yml/dimer_imaginary_mu.yml, README.md)
   offset: 0                     # constant imaginary part of the field (tangent plane) [0]
   positions:                    # required; one [x, y, z] per site (z = 0 for planar molecules)
   - [-1.0000000000, 0.0000000000, 0.0]
@@ -59,7 +61,7 @@ HMC:
   radial scale: 0.10206207261596577    # width of log r for the radial update [1/sqrt(Nt*Nx)]; here 1/sqrt(16*6)
                                        # (arXiv:2504.01575: start there, aim at ~30% radial acceptance)
   Nhmc: 1                       # HMC trajectories per update [1]
-  # bridge:                     # PPP program, optional [no bridge]; needs mu = 0, offset = 0, a bipartite lattice.
+  # bridge:                     # PPP program, optional [no bridge]; needs a bipartite lattice (any mu, imaginary mu, offset).
   #   theta: 1.5707963267948966 #   The bridge link (src/NSL/MarkovChain/bridgeLink.tpp): finite variance
   #   slice: all                #   for observables quadratic in the propagator; the analysis reweights by 1/Lambda.
   #                             #   slice: all = multi-slice bridge (recommended), or one time slice b [0]; theta [pi/2]

@@ -58,7 +58,7 @@ brew install cmake ninja hdf5 pytorch
 # 2. the code (or cd into your existing checkout)
 git clone https://github.com/Marcel-Rodekamp/NSL.git
 cd NSL
-git checkout newMeasurements
+git checkout devel          # the default branch (the PPP work of newMeasurements was merged in #209)
 
 # 3. configure a Release build in ./build; this downloads Catch2, HighFive, spdlog,
 #    yaml-cpp and CLI11 on the first run

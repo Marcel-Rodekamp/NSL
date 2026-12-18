@@ -1,0 +1,60 @@
+# Imaginary chemical potential on the 2-site Hubbard model, with the multi-slice bridge and mode flips: the example of
+# README.md, "Imaginary chemical potential: a worked example". It runs as is (the chain about a minute on one core):
+#   <build>/Executables/PPP/autotune_RadialMCMC_PPP --file dimer_imaginary_mu.yml                  # the chain
+#   python <NSL>/Executables/PPP/python/ppp_reduce.py dimer_imaginary_mu.yml --skeleton --bin 100  # empty stage-1 file
+#   <build>/Executables/PPP/measure_PPP --file dimer_imaginary_mu.yml                              # <Q> and more
+# U = kappa = 1, beta = 4, Nt = 16 (delta = 1/4), theta = beta * (imaginary mu) = pi/2.
+# Exact (same Nt): <Q> = i * 0.0558511, Q = N - Nx. Keys not explained here: yml/example.yml.
+
+system:
+  name: dimer
+  nions: 2
+  Nt: 16
+  beta: 4
+  U: 1.0
+  mu: 0                         # real part of the chemical potential [0]
+  imaginary mu: 0.39269908169872414   # imaginary part x: mu + i x [0]. Only theta = beta x matters, and every result
+                                # is periodic in theta with period 2 pi. Here theta = pi/2. The action stays real
+                                # (no phase): x is a constant real shift of the field in the fermion matrices.
+  offset: 0
+  positions:
+  - [0.0, 0.0, 0.0]
+  - [1.0, 0.0, 0.0]
+  adjacency:
+  - [0, 1]
+  hopping: 1                    # one number for all bonds (a list with a single entry is not read correctly)
+
+PPP:
+  form: onsite                  # Hubbard model: V = U on site
+
+HMC:
+  autotune: false               # plain run with the fixed Leapfrog: Nmd
+  start: cold
+  seed: 4242
+  Ntherm: 500
+  Nconf: 4000
+  save frequency: 1
+  Nradial: 1
+  radial scale: 0.17677669529663687    # 1/sqrt(Nt*Nx)
+  Nhmc: 1
+  mode flips: 4                 # 4 Metropolis flips per update. Here V = U 1, so a flip reverses the field of one site
+                                # on all time slices. Exact, no reweighting.
+  bridge:                       # multi-slice bridge link (needs a bipartite lattice). It lets the chain cross the
+    theta: 1.5707963267948966   #   zeros of det M_p, which plain HMC cannot: needed where det M_p has sign regions
+    slice: all                  #   (4-site ring, honeycomb clusters). The analysis reweights by 1/Lambda.
+                                #   A chain keeps these settings: continue it with the same ones.
+
+Leapfrog:
+  trajectory length: 1.5707963267948966
+  Fourier acceleration: true
+  Nmd: 10
+
+stability: QR
+
+measurements:
+  basis: charge
+  type: spatial
+  Number Time Sources: 1
+
+fileIO:
+  h5file: dimer_imaginary_mu.h5

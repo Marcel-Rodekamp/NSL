@@ -114,7 +114,8 @@ python python/ppp_geometry.py perylene --bridge-hopping 0.9 ...   # rescale the 
   Expectation values are complex, though: those odd under charge conjugation are imaginary, e.g. `<Q>`; use
   `ppp_analysis` `equaltime(binsize, real=False)`. They are periodic in `x` with period `2π/β`. The fermions see the
   real field `φ + δx`, so where the determinant has sign regions (e.g. a 4-site ring) plain HMC stays in one of them,
-  as at `mu = 0`, and the results are biased: use the multi-slice bridge (and mode flips).
+  as at `mu = 0`, and the results are biased: use the multi-slice bridge (and mode flips). Worked example:
+  [Imaginary chemical potential: a worked example](#imaginary-chemical-potential-a-worked-example).
 * **Multi-fermion correlators** (`python/ppp_wickn.py`, `python/ppp_reduce_wick.py`): correlator matrices
   `<O_i(s+τ) O_j^+(s)>` of operators with any number of fermion fields on a window of hopping eigenvectors:
   one-body, excitons and pairs of definite spin, trions (`S = 1/2, 3/2`), triplet pairs (`¹TT`, `³TT`, `⁵TT`),
@@ -138,6 +139,92 @@ The meta data of an ensemble contains the interaction (`<name>/Meta/PPP/{form,V,
 Slides explaining these changes, the spin-basis restriction, the ED benchmarks, exact Fourier
 acceleration and the bugs fixed along the way are research notes, kept in a separate repository
 (`NSL-notes`), not in NSL.
+
+## Imaginary chemical potential: a worked example
+
+`system: imaginary mu: x` runs at the chemical potential `mu + i x`. In the charge basis the imaginary part is a
+constant real shift of the field, `φ → φ + δx`, in both fermion matrices: the action stays real and there is no
+sign problem. Only `θ = β x` matters, and every result is periodic in `θ` with period `2π`. With
+`Q = N − Nx` and `Z(θ) = Σ_Q Z_Q e^{iθQ}` (`Z_Q`: the partition function of the states of charge `Q`),
+
+```text
+<Q>(θ) = i Im<Q>(θ),   Im<Q>(θ) = 2 Σ_{q≥1} q Z_q sin qθ / (Z_0 + 2 Σ_{q≥1} Z_q cos qθ)      (Z_{-Q} = Z_Q)
+```
+
+so `<Q>` is imaginary, odd about `θ = π`, and zero at `θ = 0` and `π`: checks that need no exact answer. A scan over
+`θ` gives `Z(θ)`, hence the charge distribution `P(Q) = Z_Q/Z` and the charge gap (the analysis is in `NSL-notes`).
+
+**Bridge and mode flips.** The fermions see the real field `φ + δx`. Where `det M_p` has sign regions, plain HMC
+stays in the region it starts in, as at `mu = 0`, and the results are wrong (on the 4-site ring, chains in different
+regions disagree by up to `χ²/dof = 110`). Two `HMC` options fix this; the honeycomb runs (18 and 72 sites) and the
+ring used both:
+
+```yaml
+HMC:
+  mode flips: 4                 # Metropolis flips per update, after the radial updates (src/NSL/MarkovChain/modeFlip.tpp)
+  bridge:                       # bridge link (src/NSL/MarkovChain/bridgeLink.tpp); needs a bipartite lattice
+    theta: 1.5707963267948966   # [pi/2]
+    slice: all                  # multi-slice bridge; or one time slice b [0]
+```
+
+* The **bridge link** samples a weight without zeros where `det M_p` vanishes, so the chain crosses between sign
+  regions. Measurements are reweighted by `1/Λ ≤ 1/cos²(θ_bridge/2)` (2 at `π/2`): `ppp_reduce.py` and `measure_PPP`
+  store the weights, and every accessor of `python/ppp_analysis.py` applies them. At an imaginary `mu` the bridge uses
+  its complex-action ratios automatically. The settings are written to `<name>/Meta/bridge`, and a chain must be
+  continued with the same ones.
+* **Mode flips** reverse one mode of the field on all time slices, a large move that changes the sign region often.
+  The modes are the eigenvectors of `V`; for the Hubbard model (`V = U·1`) they are the sites. They are exact
+  Metropolis updates: no reweighting.
+
+**The example**, `yml/dimer_imaginary_mu.yml`: two sites, `U = κ = 1`, `β = 4`, `Nt = 16`, `θ = π/2`, with the
+bridge and mode flips (on two sites plain HMC agrees with exact too; the input carries over to larger lattices).
+In a run directory, with `<NSL>` the source and `<build>` the build directory:
+
+```sh
+cp <NSL>/Executables/PPP/yml/dimer_imaginary_mu.yml .
+<build>/Executables/PPP/autotune_RadialMCMC_PPP --file dimer_imaginary_mu.yml                  # the chain
+python <NSL>/Executables/PPP/python/ppp_reduce.py dimer_imaginary_mu.yml --skeleton --bin 100  # empty reduced/dimer_imaginary_mu.h5
+<build>/Executables/PPP/measure_PPP --file dimer_imaginary_mu.yml                              # fills it, bins of 100
+```
+
+```python
+import sys
+sys.path.insert(0, "<NSL>/Executables/PPP/python")
+import numpy as np
+import ppp_analysis as pa
+
+run = pa.Run("dimer", ["reduced/dimer_imaginary_mu.h5"])                  # several chains: a list of files
+G = run.equaltime(100, real=False)[0]          # bins of <c_x c_y^+>, (nbins, Nx, Nx), reweighted by 1/Lambda
+Q = np.sum(1 - 2 * np.diagonal(G, axis1=1, axis2=2), axis=1)               # Q = N - Nx per bin (both spins)
+print(Q.mean(), pa.jk_error(pa.jackknife(Q).imag))
+```
+
+It prints `<Q>` (complex) and the error of `Im<Q>`. With the seed of the file we got `Im<Q> = 0.0536(15)`, `Re<Q>` zero
+to rounding; exact (same `Nt`): `0.05585`. Two more runs, another seed and `θ = 3π/2` (`<Q>` is odd about `π`), gave
+`0.0572(13)` and `−0.0535(13)`. The bridge weights `1/Λ` lay between 1.5 and 1.65, and 45 % of the mode flips were
+accepted. The chain takes about a minute on one core, the measurement a few seconds.
+
+**Exact answer on two sites**, for checks at any `β`, `θ` (the transfer matrix `W = e^{δK} e^{−δU/2 Σ q²}` of the
+simulation, so at the same `Nt`; `κ` the hopping):
+
+```text
+Z_0 = 3 + e^{−βU} + 2 e^{−βU/2} cosh βε,   Z_1 = 4 e^{−βU/2} cosh βκ,   Z_2 = e^{−βU}
+cosh δε = cosh 2δκ · cosh(δU/2)        (δ → 0: ε = sqrt(U²/4 + 4κ²))
+Im<Q>(θ) = (2 Z_1 sin θ + 4 Z_2 sin 2θ) / (Z_0 + 2 Z_1 cos θ + 2 Z_2 cos 2θ)
+```
+
+**A scan over θ.** One run per `θ_k = 2πk/24`, each with its own seed and file, e.g.
+
+```sh
+for k in $(seq 0 23); do
+  x=$(python3 -c "import math; print(2 * math.pi * $k / 24 / 4)")      # imaginary mu = theta_k / beta, beta = 4
+  sed -e "s/^  imaginary mu: .*/  imaginary mu: $x/" -e "s/^  seed: .*/  seed: $((4242 + k))/" \
+      -e "s/dimer_imaginary_mu.h5/dimer_k$k.h5/" dimer_imaginary_mu.yml > dimer_k$k.yml
+done
+```
+
+then the three steps above for each `dimer_k$k.yml`. Use several chains per point on larger lattices: their
+agreement is the check that no chain is stuck.
 
 ## Exact Fourier acceleration
 
