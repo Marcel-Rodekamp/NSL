@@ -8,6 +8,8 @@
 #include "../measure.hpp"
 #include "propagatorTools.tpp"
 
+#include <functional>
+
 namespace NSL::Measure::Hubbard {
 
 template<
@@ -20,9 +22,11 @@ class FermionPropagator: public Measurement {
         FermionPropagator(LatticeType & lattice, NSL::Parameter params, NSL::H5IO & h5, std::string basenode_):
             Measurement(params, h5),
             hfm_(lattice, params),
+            // (Nt, Nx, Nx) only when a spatial component is computed (ensureCorr_); the projected
+            // measurements (momentum, eigenbasis) never hold it
             corr_(
                 params["device"].template to<NSL::Device>(),
-                params["Nt"].template to<NSL::size_t>(),
+                NSL::size_t(0),
                 params["Nx"].template to<NSL::size_t>(),
                 params["Nx"].template to<NSL::size_t>()
             ),
@@ -35,12 +39,12 @@ class FermionPropagator: public Measurement {
 	expKdiag_(lattice.device(), lattice.sites()),
 	Uk_(lattice.device(), lattice.sites(), lattice.sites()),
 	Vk_(lattice.device(), lattice.sites(), lattice.sites()),
-	PI_U_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
+	PI_U_(storage_(params, lattice.sites())),
     PI_D_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites()),
-    PI_V_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
-    SIGMA_U_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
+    PI_V_(storage_(params, lattice.sites())),
+    SIGMA_U_(storage_(params, lattice.sites())),
     SIGMA_D_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites()),
-    SIGMA_V_(lattice.device(),params["Nt"].template to<NSL::size_t>(),lattice.sites(),lattice.sites()),
+    SIGMA_V_(storage_(params, lattice.sites())),
 	uu_(lattice.device(), lattice.sites(), lattice.sites()),
 	dd_(lattice.device(), lattice.sites()),
 	vv_(lattice.device(), lattice.sites(), lattice.sites()),
@@ -132,11 +136,73 @@ class FermionPropagator: public Measurement {
         return out;
     }
 
+    //! Receives one time slice of a propagator component: sink(t, G) with G = invM[t, s] (column), invM[s, t] (row)
+    //! or invM[t, t] (diagonal), (Nx, Nx) on the device. The slices arrive in the order of the computation.
+    using Sink = std::function<void(NSL::size_t, const NSL::Tensor<Type> &)>;
+
+    //! The components into corr_ (which must be (Nt, Nx, Nx): ensureCorr_)
     void measureDiagonal();
     void measureRow(NSL::size_t tsrc);
     void measureColumn(NSL::size_t tsrc);
+    //! The components slice by slice into sink, without corr_
+    void measureDiagonal(const Sink & sink);
+    void measureRow(NSL::size_t tsrc, const Sink & sink);
+    void measureColumn(NSL::size_t tsrc, const Sink & sink);
 
     void calcPiSigma(NSL::size_t tsrc);
+
+    /*! Where the U and V factors of PI and SIGMA, (Nt, Nx, Nx) each, are kept: params["propagator storage"] =
+     *  "device" (default) or "host". With "host" they live in host memory (pinned for a CUDA device, so that the
+     *  copies are fast and asynchronous) and the t > 0 blocks copy their slices to the device: the device then holds
+     *  no (Nt, Nx, Nx) tensor at all in the projected measurements, at the price of copying 4 Nt Nx^2 numbers per
+     *  component ((7,6)x3 at Nt = 288: 43 GB per chain on the host instead of the device). The results are the
+     *  same.
+     */
+    static bool hostStorage_(NSL::Parameter & params){
+        if (!params.contains("propagator storage")) { return false; }
+        const std::string s = params["propagator storage"].template to<std::string>();
+        if (s != "device" && s != "host") {
+            throw std::invalid_argument(fmt::format("FermionPropagator: propagator storage must be device or host, not '{}'", s));
+        }
+        return s == "host";
+    }
+
+    //! One (Nt, Nx, Nx) buffer for the U or V factors of PI or SIGMA, where hostStorage_ says
+    static NSL::Tensor<Type> storage_(NSL::Parameter & params, NSL::size_t Nx){
+        const NSL::size_t Nt = params["Nt"].template to<NSL::size_t>();
+        const NSL::Device device = params["device"].template to<NSL::Device>();
+        if (!hostStorage_(params)) { return NSL::Tensor<Type>(device, Nt, Nx, Nx); }
+        auto opts = torch::TensorOptions().dtype<Type>().device(torch::kCPU);
+        if (device.device().device().is_cuda()) {
+            try {
+                return NSL::Tensor<Type>(torch::empty({int64_t(Nt), int64_t(Nx), int64_t(Nx)}, opts.pinned_memory(true)));
+            } catch (const std::exception & e) {
+                NSL::Logger::warn("FermionPropagator: pinned host memory not available ({}); using pageable memory", e.what());
+            }
+        }
+        return NSL::Tensor<Type>(torch::empty({int64_t(Nt), int64_t(Nx), int64_t(Nx)}, opts));
+    }
+
+    //! x on the computation device: x itself if it is there already (device storage), else an asynchronous copy
+    NSL::Tensor<Type> dev_(const NSL::Tensor<Type> & x){
+        const torch::Tensor t = static_cast<torch::Tensor>(x);
+        const torch::Device d = this->params_["device"].template to<NSL::Device>().device().device();
+        if (t.device() == d) { return x; }
+        return NSL::Tensor<Type>(t.to(d, /*non_blocking=*/true));
+    }
+
+    //! Writes the slice x (device) into slice t of a PI or SIGMA buffer (device or host)
+    static void put_(NSL::Tensor<Type> & store, NSL::size_t t, const NSL::Tensor<Type> & x){
+        static_cast<torch::Tensor>(store).select(0, int64_t(t)).copy_(static_cast<torch::Tensor>(x), /*non_blocking=*/true);
+    }
+
+    //! corr_ with its full shape (Nt, Nx, Nx), for the spatial components
+    void ensureCorr_(){
+        const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+        const NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
+        torch::Tensor c = static_cast<torch::Tensor>(corr_);   // the same TensorImpl as corr_
+        if (c.size(0) != int64_t(Nt)) { c.resize_({int64_t(Nt), int64_t(Nx), int64_t(Nx)}); }
+    }
 
     // maybe make these private later. . .
     NSL::Tensor<Type> expKdiag_, Uk_, Vk_;
@@ -154,8 +220,10 @@ class FermionPropagator: public Measurement {
     NSL::Tensor<Type> Dnew_; //(device, Nx);
     NSL::Tensor<Type> Vnew_; //(device, Nx, Nx);
     // The t > 0 parts of measureColumn/Row/Diagonal are independent per time slice: they run over blocks of
-    // timeChunk_() slices with temporaries of that size, so that besides corr_ only PI and SIGMA, (Nt, Nx, Nx) each,
-    // stay allocated (5 such tensors instead of 13: (7,5)x3 at Nt = 96 needs about 18 GB, not more than 40 GB).
+    // timeChunk_() slices with temporaries of that size. Since 2026-12-20 the projected measurements (momentum,
+    // eigenbasis) take the slices one by one (Sink) and never hold corr_, and calcPiSigma builds PI and SIGMA slice
+    // by slice: on the device only the four U, V buffers of PI and SIGMA are (Nt, Nx, Nx) (none with
+    // params["propagator storage"] = "host"), against 5 tensors plus a full-size temporary before.
 
     /*! Time slices per block in the t > 0 parts: params["time chunk"] if given (>= 1), otherwise as many as keep
      *  one (block, Nx, Nx) temporary at or below 512 MiB (all Nt - 1 slices at once for small lattices).
@@ -213,11 +281,10 @@ class FermionPropagator: public Measurement {
         return true;
     }
 
-    //! Writes the site-basis diagonal of corr_ = invM[t,t], (Nt, Nx), at node; nothing if it has a
-    //! non-finite entry
-    void writeSiteDiagonal_(const std::string & node){
+    //! Writes the site-basis diagonal of invM[t,t], diag (Nt, Nx), at node; nothing if it has a non-finite entry
+    void writeSiteDiagonal_(const torch::Tensor & diag, const std::string & node){
         NSL::Stop::WriteGuard writing;
-        NSL::Tensor<Type> out(torch::diagonal(static_cast<torch::Tensor>(corr_), 0, -2, -1).contiguous());
+        NSL::Tensor<Type> out(diag.contiguous());
         PropagatorTools::requireFinite(out, std::string(basenode_) + node);
         this->h5_.write(out, std::string(basenode_) + node);
     }
@@ -232,7 +299,7 @@ class FermionPropagator: public Measurement {
         return w;
     }
 
-    //! Writes the projections P = PropagatorTools::projectAll(corr_, w) of one component: for the
+    //! Writes the projections P (PropagatorTools::projectAll, slice by slice) of one component: for the
     //! momentum block one dataset per pair, node/<kSink>-<kSrc> of shape (Nt, bands, bands); for
     //! the eigenbasis (a single block) one dataset (Nt, m, m) at node. Nothing is written if P
     //! has a non-finite entry.
@@ -362,6 +429,7 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measure(NSL::size_t 
     const NSL::size_t tsrcStep = ceil((Nt+0.0)/NumberTimeSources);
     NSL::size_t kept = 0;
 
+    ensureCorr_();
     corr_ = Type(0);
     for (const NSL::Hubbard::Species species: {NSL::Hubbard::Particle, NSL::Hubbard::Hole}) {
         species_ = species;
@@ -399,7 +467,7 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measure(NSL::size_t startConfig){
-    NSL::Logger::info("Start measuring position-space propagators (Hubbard::FermionPropagator); time slices per block: {}", timeChunk_());
+    NSL::Logger::info("Start measuring position-space propagators (Hubbard::FermionPropagator); time slices per block: {}; PI, SIGMA storage: {}", timeChunk_(), hostStorage_(this->params_) ? "host" : "device");
 
     // free theory: phi = 0, source time 0
     phi_ = Type(0);
@@ -420,6 +488,7 @@ FermionPropagator<Type,LatticeType,FermionMatrixType>::compute(const NSL::Tensor
     Spatial out;
     out.sources = sources;
     species_ = species;
+    ensureCorr_();
     corr_ = Type(0);
     // the same sequence as measure(): per source time the fermion matrix and the prefix/suffix
     // products, then column, row and (source time 0) the diagonal; the results are deep copies of corr_
@@ -456,11 +525,18 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
     const bool free = (phi_ == Type(0)).all();
     const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
     const NSL::size_t tsrcStep = ceil((Nt+0.0)/NumberTimeSources);
+    const NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
     NSL::size_t kept = 0;
     // a momentum component is a group with one dataset per (kSink, kSrc) pair of the wall sources w
     const std::size_t leaves = block == "momentum" ? std::size_t(w.shape(0) * w.shape(0)) : 0;
 
-    corr_ = Type(0);
+    // the components arrive slice by slice (Sink) and are projected at once: corr_ is not used. projectOne(G)
+    // is PropagatorTools::projectAll of the single slice G, (K, B, K, B).
+    const torch::Tensor W = static_cast<torch::Tensor>(w);
+    auto newP = [&](){ return torch::empty({int64_t(Nt), W.size(0), W.size(1), W.size(0), W.size(1)}, W.options()); };
+    auto projectOne = [&](const NSL::Tensor<Type> & G){
+        return PropagatorTools::projectAll(NSL::Tensor<Type>(static_cast<torch::Tensor>(G).unsqueeze(0)), w).select(0, 0);
+    };
     for (const NSL::Hubbard::Species species: {NSL::Hubbard::Particle, NSL::Hubbard::Hole}) {
         species_ = species;
         for (NSL::size_t tsrc = 0; tsrc < Nt; tsrc += tsrcStep) {
@@ -478,11 +554,12 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
                 if (skip_(node, leaves)) { ++kept; return; }
                 if (NSL::Stop::requested()) { return; }
                 prepare();
-                compute();
-                writeProjected_(PropagatorTools::projectAll(corr_, w), block, node);
+                torch::Tensor P = newP();
+                compute(Sink([&](NSL::size_t t, const NSL::Tensor<Type> & G){ P.select(0, int64_t(t)).copy_(projectOne(G)); }));
+                writeProjected_(P, block, node);
             };
-            component(fmt::format("invM[t,{}]", tsrc), [&](){ measureColumn(tsrc); });
-            component(fmt::format("invM[{},t]", tsrc), [&](){ measureRow(tsrc); });
+            component(fmt::format("invM[t,{}]", tsrc), [&](const Sink & sink){ measureColumn(tsrc, sink); });
+            component(fmt::format("invM[{},t]", tsrc), [&](const Sink & sink){ measureRow(tsrc, sink); });
 
             // the diagonal, and Q = 1/Nt sum_t Tr invM[t,t], use the products of source time 0; the eigenbasis
             // block also keeps the site-basis diagonal of invM[t,t] (the bridge-link weights)
@@ -495,14 +572,18 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
                 kept += !needD + !needQ + (site && !needS);
                 if ((needD || needQ || needS) && !NSL::Stop::requested()) {
                     prepare();
-                    measureDiagonal();
-                    if (needD) { writeProjected_(PropagatorTools::projectAll(corr_, w), block, nodeD); }
-                    if (needS) { writeSiteDiagonal_(nodeS); }
+                    torch::Tensor P = needD ? newP() : torch::Tensor();
+                    torch::Tensor Sd = needS ? torch::empty({int64_t(Nt), int64_t(Nx)}, W.options()) : torch::Tensor();
+                    Type Q = 0;
+                    // the slices arrive in the order t = 0, 1, ..., Nt-1: Q sums in the same order as before
+                    measureDiagonal(Sink([&](NSL::size_t t, const NSL::Tensor<Type> & G){
+                        if (needD) { P.select(0, int64_t(t)).copy_(projectOne(G)); }
+                        if (needS) { Sd.select(0, int64_t(t)).copy_(torch::diagonal(static_cast<torch::Tensor>(G), 0, -2, -1)); }
+                        if (needQ) { Q += NSL::LinAlg::diag(G).sum(); }
+                    }));
+                    if (needD) { writeProjected_(P, block, nodeD); }
+                    if (needS) { writeSiteDiagonal_(Sd, nodeS); }
                     if (needQ) {
-                        Type Q = 0;
-                        for (NSL::size_t t = 0; t < Nt; ++t) {
-                            Q += NSL::LinAlg::diag(corr_(t, NSL::Ellipsis())).sum();
-                        }
                         Q /= Type(Nt);
                         PropagatorTools::requireFiniteScalar(Q, std::string(basenode_) + nodeQ);
                         this->h5_.write(Q, std::string(basenode_) + nodeQ);
@@ -542,7 +623,7 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureEigenbasis(NSL::size_t startConfig){
-    NSL::Logger::info("Start measuring hopping-eigenbasis projected propagators (Hubbard::FermionPropagator); time slices per block: {}", timeChunk_());
+    NSL::Logger::info("Start measuring hopping-eigenbasis projected propagators (Hubbard::FermionPropagator); time slices per block: {}; PI, SIGMA storage: {}", timeChunk_(), hostStorage_(this->params_) ? "host" : "device");
     setupEigenbasis_();
 
     // free theory: phi = 0, source time 0
@@ -559,7 +640,7 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureK(NSL::size_t startConfig){
-    NSL::Logger::info("Start measuring momentum-projected propagators (Hubbard::FermionPropagator); time slices per block: {}", timeChunk_());
+    NSL::Logger::info("Start measuring momentum-projected propagators (Hubbard::FermionPropagator); time slices per block: {}; PI, SIGMA storage: {}", timeChunk_(), hostStorage_(this->params_) ? "host" : "device");
 
     NSL::Tensor<Type> w = wallSources_();
     writeMomentumMeta_(w);
@@ -579,36 +660,8 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureDiagonal(){
-    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
-    const NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
-
-    // t=0 term
-    { auto s = NSL::LinAlg::solve(SIGMA_V_(0,NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(0,NSL::Ellipsis())), false);
-      NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
-      std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
-    { auto U0 = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
-      auto T0 = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
-      corr_(0,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(U0, T0); }
-
-    // t>0 terms, independent per slice t: blocks [a, b) of SIGMA(t) and PI(t-1)
-    const NSL::size_t chunk = timeChunk_();
-    for (NSL::size_t a = 1; a < Nt; a += chunk) {
-        const NSL::size_t b = std::min(Nt, a + chunk);
-        const NSL::Slice S(a, b), P(a - 1, b - 1);
-        auto vut = NSL::LinAlg::mat_mul(PI_V_(P,NSL::Ellipsis()), SIGMA_U_(S,NSL::Ellipsis()));
-        vut *= PI_D_(P,NSL::Ellipsis()).expand_view(Nx,2);
-        vut *= SIGMA_D_(S,NSL::Ellipsis()).expand_view(Nx,1);
-        auto [uut, ddt, vvt] = factor_(vut);
-        auto FkU = NSL::LinAlg::mat_mul(PI_U_(P,NSL::Ellipsis()), uut);
-        auto FkV = NSL::LinAlg::mat_mul(vvt, SIGMA_V_(S,NSL::Ellipsis()));
-        auto s = NSL::LinAlg::solve(FkV, NSL::LinAlg::adjoint_view(FkU), false);
-        NSL::LinAlg::add_diagonal(s, ddt);
-        auto [Qtt, Dtt, Vtt] = PropagatorTools::udt( s );
-        auto Ut = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vtt, FkV) , NSL::LinAlg::diag_embed(1./Dtt));
-        auto Tt = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( FkU, Qtt ));
-        corr_(S,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(Ut, Tt);
-    }
-} // measureDiagonal()
+    measureDiagonal([this](NSL::size_t t, const NSL::Tensor<Type> & G){ corr_(t, NSL::Ellipsis()) = G; });
+}
 
 template<
     NSL::Concept::isNumber Type,
@@ -616,34 +669,8 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureRow(NSL::size_t tsrc){
-    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
-
-    // t=0 term
-    { auto s = NSL::LinAlg::solve(SIGMA_V_(0,NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(0,NSL::Ellipsis())), false);
-      NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
-      std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
-    { auto U0 = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
-      auto T0 = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
-      corr_(tsrc,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(U0, T0); }
-
-    // t>0 terms, independent per slice t: blocks [a, b) of SIGMA(t) and PI(t-1)
-    const NSL::size_t chunk = timeChunk_();
-    for (NSL::size_t a = 1; a < Nt; a += chunk) {
-        const NSL::size_t b = std::min(Nt, a + chunk);
-        const NSL::Slice S(a, b), P(a - 1, b - 1);
-        auto vut = NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint(PI_U_(P,NSL::Ellipsis())),
-                                        NSL::LinAlg::solve(SIGMA_V_(S,NSL::Ellipsis()),NSL::LinAlg::diag_embed(1./SIGMA_D_(S,NSL::Ellipsis()))));
-        vut = vut + NSL::LinAlg::mat_mul(NSL::LinAlg::mat_mul(NSL::LinAlg::diag_embed(PI_D_(P,NSL::Ellipsis())),PI_V_(P,NSL::Ellipsis())),SIGMA_U_(S,NSL::Ellipsis()));
-        auto [Q, D, V] = factor_(vut);
-        auto Ut = NSL::LinAlg::mat_mul(SIGMA_U_(S,NSL::Ellipsis()),NSL::LinAlg::solve(V,NSL::LinAlg::diag_embed(1./D)));
-        auto Tt = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( PI_U_(P,NSL::Ellipsis()), Q));
-        for (NSL::size_t t = a; t < b; ++t) {
-            const NSL::size_t tt = (t+tsrc)%Nt;
-            auto G = NSL::LinAlg::mat_mul(Ut(t-a,NSL::Ellipsis()),Tt(t-a,NSL::Ellipsis()));
-            if (tt > tsrc) { corr_(tt,NSL::Ellipsis()) = -G; } else { corr_(tt,NSL::Ellipsis()) = G; }
-        }
-    }
-} // measureRow(tsrc)
+    measureRow(tsrc, [this](NSL::size_t t, const NSL::Tensor<Type> & G){ corr_(t, NSL::Ellipsis()) = G; });
+}
 
 template<
     NSL::Concept::isNumber Type,
@@ -651,34 +678,125 @@ template<
     NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureColumn(NSL::size_t tsrc){
+    measureColumn(tsrc, [this](NSL::size_t t, const NSL::Tensor<Type> & G){ corr_(t, NSL::Ellipsis()) = G; });
+}
+
+template<
+    NSL::Concept::isNumber Type,
+    NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType,
+    NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
+>
+void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureDiagonal(const Sink & sink){
     const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+    const NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
 
     // t=0 term
-    { auto s = NSL::LinAlg::solve(SIGMA_V_(0,NSL::Ellipsis()), NSL::LinAlg::adjoint_view(SIGMA_U_(0,NSL::Ellipsis())), false);
-      NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
-      std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
-    { auto U0 = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SIGMA_V_(0,NSL::Ellipsis())) , NSL::LinAlg::diag_embed(1./Dnew_));
-      auto T0 = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SIGMA_U_(0,NSL::Ellipsis()), Qnew_ ));
-      corr_(tsrc,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(U0, T0); }
+    { const NSL::Tensor<Type> SU0 = dev_(SIGMA_U_(0,NSL::Ellipsis())), SV0 = dev_(SIGMA_V_(0,NSL::Ellipsis()));
+      { auto s = NSL::LinAlg::solve(SV0, NSL::LinAlg::adjoint_view(SU0), false);
+        NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
+        std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
+      auto U0 = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SV0) , NSL::LinAlg::diag_embed(1./Dnew_));
+      auto T0 = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SU0, Qnew_ ));
+      sink(0, NSL::LinAlg::mat_mul(U0, T0)); }
 
     // t>0 terms, independent per slice t: blocks [a, b) of SIGMA(t) and PI(t-1)
     const NSL::size_t chunk = timeChunk_();
     for (NSL::size_t a = 1; a < Nt; a += chunk) {
         const NSL::size_t b = std::min(Nt, a + chunk);
         const NSL::Slice S(a, b), P(a - 1, b - 1);
-        auto vut = NSL::LinAlg::mat_mul(NSL::LinAlg::solve(PI_V_(P,NSL::Ellipsis()), NSL::LinAlg::adjoint(SIGMA_U_(S,NSL::Ellipsis())), false ),
-                                        NSL::LinAlg::diag_embed(1./PI_D_(P,NSL::Ellipsis())));
-        vut = vut + NSL::LinAlg::mat_mul(NSL::LinAlg::mat_mul(NSL::LinAlg::diag_embed(SIGMA_D_(S,NSL::Ellipsis())),SIGMA_V_(S,NSL::Ellipsis())),PI_U_(P,NSL::Ellipsis()));
+        const NSL::Tensor<Type> PU = dev_(PI_U_(P,NSL::Ellipsis())), PV = dev_(PI_V_(P,NSL::Ellipsis()));
+        const NSL::Tensor<Type> SU = dev_(SIGMA_U_(S,NSL::Ellipsis())), SV = dev_(SIGMA_V_(S,NSL::Ellipsis()));
+        auto vut = NSL::LinAlg::mat_mul(PV, SU);
+        vut *= PI_D_(P,NSL::Ellipsis()).expand_view(Nx,2);
+        vut *= SIGMA_D_(S,NSL::Ellipsis()).expand_view(Nx,1);
+        auto [uut, ddt, vvt] = factor_(vut);
+        auto FkU = NSL::LinAlg::mat_mul(PU, uut);
+        auto FkV = NSL::LinAlg::mat_mul(vvt, SV);
+        auto s = NSL::LinAlg::solve(FkV, NSL::LinAlg::adjoint_view(FkU), false);
+        NSL::LinAlg::add_diagonal(s, ddt);
+        auto [Qtt, Dtt, Vtt] = PropagatorTools::udt( s );
+        auto Ut = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vtt, FkV) , NSL::LinAlg::diag_embed(1./Dtt));
+        auto Tt = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( FkU, Qtt ));
+        const NSL::Tensor<Type> G = NSL::LinAlg::mat_mul(Ut, Tt);
+        for (NSL::size_t t = a; t < b; ++t) { sink(t, G(t-a,NSL::Ellipsis())); }
+    }
+} // measureDiagonal(sink)
+
+template<
+    NSL::Concept::isNumber Type,
+    NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType,
+    NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
+>
+void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureRow(NSL::size_t tsrc, const Sink & sink){
+    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+
+    // t=0 term
+    { const NSL::Tensor<Type> SU0 = dev_(SIGMA_U_(0,NSL::Ellipsis())), SV0 = dev_(SIGMA_V_(0,NSL::Ellipsis()));
+      { auto s = NSL::LinAlg::solve(SV0, NSL::LinAlg::adjoint_view(SU0), false);
+        NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
+        std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
+      auto U0 = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SV0) , NSL::LinAlg::diag_embed(1./Dnew_));
+      auto T0 = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SU0, Qnew_ ));
+      sink(tsrc, NSL::LinAlg::mat_mul(U0, T0)); }
+
+    // t>0 terms, independent per slice t: blocks [a, b) of SIGMA(t) and PI(t-1)
+    const NSL::size_t chunk = timeChunk_();
+    for (NSL::size_t a = 1; a < Nt; a += chunk) {
+        const NSL::size_t b = std::min(Nt, a + chunk);
+        const NSL::Slice S(a, b), P(a - 1, b - 1);
+        const NSL::Tensor<Type> PU = dev_(PI_U_(P,NSL::Ellipsis())), PV = dev_(PI_V_(P,NSL::Ellipsis()));
+        const NSL::Tensor<Type> SU = dev_(SIGMA_U_(S,NSL::Ellipsis())), SV = dev_(SIGMA_V_(S,NSL::Ellipsis()));
+        auto vut = NSL::LinAlg::mat_mul(NSL::LinAlg::adjoint(PU),
+                                        NSL::LinAlg::solve(SV,NSL::LinAlg::diag_embed(1./SIGMA_D_(S,NSL::Ellipsis()))));
+        vut = vut + NSL::LinAlg::mat_mul(NSL::LinAlg::mat_mul(NSL::LinAlg::diag_embed(PI_D_(P,NSL::Ellipsis())),PV),SU);
         auto [Q, D, V] = factor_(vut);
-        auto Ut = NSL::LinAlg::mat_mul(PI_U_(P,NSL::Ellipsis()),NSL::LinAlg::solve(V,NSL::LinAlg::diag_embed(1./D)));
-        auto Tt = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SIGMA_U_(S,NSL::Ellipsis()), Q));
+        auto Ut = NSL::LinAlg::mat_mul(SU,NSL::LinAlg::solve(V,NSL::LinAlg::diag_embed(1./D)));
+        auto Tt = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( PU, Q));
         for (NSL::size_t t = a; t < b; ++t) {
             const NSL::size_t tt = (t+tsrc)%Nt;
             auto G = NSL::LinAlg::mat_mul(Ut(t-a,NSL::Ellipsis()),Tt(t-a,NSL::Ellipsis()));
-            if (tt > tsrc) { corr_(tt,NSL::Ellipsis()) = G; } else { corr_(tt,NSL::Ellipsis()) = -G; }
+            if (tt > tsrc) { sink(tt, -G); } else { sink(tt, G); }
         }
     }
-} // measureColumn(tsrc)
+} // measureRow(tsrc, sink)
+
+template<
+    NSL::Concept::isNumber Type,
+    NSL::Concept::isDerived<NSL::Lattice::SpatialLattice<Type>> LatticeType,
+    NSL::Concept::isDerived<NSL::FermionMatrix::FermionMatrix<Type,LatticeType>> FermionMatrixType
+>
+void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureColumn(NSL::size_t tsrc, const Sink & sink){
+    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+
+    // t=0 term
+    { const NSL::Tensor<Type> SU0 = dev_(SIGMA_U_(0,NSL::Ellipsis())), SV0 = dev_(SIGMA_V_(0,NSL::Ellipsis()));
+      { auto s = NSL::LinAlg::solve(SV0, NSL::LinAlg::adjoint_view(SU0), false);
+        NSL::LinAlg::add_diagonal(s, SIGMA_D_(0,NSL::Ellipsis()));
+        std::tie( Qnew_, Dnew_, Vnew_ ) = PropagatorTools::udt( s ); }
+      auto U0 = NSL::LinAlg::solve(NSL::LinAlg::mat_mul(Vnew_, SV0) , NSL::LinAlg::diag_embed(1./Dnew_));
+      auto T0 = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SU0, Qnew_ ));
+      sink(tsrc, NSL::LinAlg::mat_mul(U0, T0)); }
+
+    // t>0 terms, independent per slice t: blocks [a, b) of SIGMA(t) and PI(t-1)
+    const NSL::size_t chunk = timeChunk_();
+    for (NSL::size_t a = 1; a < Nt; a += chunk) {
+        const NSL::size_t b = std::min(Nt, a + chunk);
+        const NSL::Slice S(a, b), P(a - 1, b - 1);
+        const NSL::Tensor<Type> PU = dev_(PI_U_(P,NSL::Ellipsis())), PV = dev_(PI_V_(P,NSL::Ellipsis()));
+        const NSL::Tensor<Type> SU = dev_(SIGMA_U_(S,NSL::Ellipsis())), SV = dev_(SIGMA_V_(S,NSL::Ellipsis()));
+        auto vut = NSL::LinAlg::mat_mul(NSL::LinAlg::solve(PV, NSL::LinAlg::adjoint(SU), false ),
+                                        NSL::LinAlg::diag_embed(1./PI_D_(P,NSL::Ellipsis())));
+        vut = vut + NSL::LinAlg::mat_mul(NSL::LinAlg::mat_mul(NSL::LinAlg::diag_embed(SIGMA_D_(S,NSL::Ellipsis())),SV),PU);
+        auto [Q, D, V] = factor_(vut);
+        auto Ut = NSL::LinAlg::mat_mul(PU,NSL::LinAlg::solve(V,NSL::LinAlg::diag_embed(1./D)));
+        auto Tt = NSL::LinAlg::adjoint(NSL::LinAlg::mat_mul( SU, Q));
+        for (NSL::size_t t = a; t < b; ++t) {
+            const NSL::size_t tt = (t+tsrc)%Nt;
+            auto G = NSL::LinAlg::mat_mul(Ut(t-a,NSL::Ellipsis()),Tt(t-a,NSL::Ellipsis()));
+            if (tt > tsrc) { sink(tt, G); } else { sink(tt, -G); }
+        }
+    }
+} // measureColumn(tsrc, sink)
 
 template<
     NSL::Concept::isNumber Type,
@@ -687,61 +805,56 @@ template<
 >
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::calcPiSigma(NSL::size_t tsrc){
 
-     NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
-     NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
+    const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+    const NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
 
     // calculation of F_k(t) (= f^{-1}_k(t)) using initial SVD
     std::tie(Uk_, expKdiag_, Vk_) = this->hfm_.Lat.svd_hopping(hfm_.sgn_* hfm_.delta_);  // note Uk.expKdiag.Vk = expK
-    PI_V_ = Vk_ * NSL::LinAlg::shift(this->hfm_.phiExp_,-tsrc).expand(Nx).transpose(1,2);
+    // F_k(t) = Uk . diag(PI_D_(t)) . V0(t), V0(t) = Vk diag(phiExp(t - tsrc)): built slice by slice (before
+    // 2026-12-20 as two (Nt, Nx, Nx) temporaries). PI and SIGMA are built slice by slice with the running
+    // factors on the device and stored by put_ (device or host buffers); same operations as before.
+    const NSL::Tensor<Type> X = NSL::LinAlg::shift(this->hfm_.phiExp_,-tsrc);       // (Nt, Nx)
+    const torch::Tensor Vk = static_cast<torch::Tensor>(Vk_);
+    auto V0 = [&](NSL::size_t t){
+        return NSL::Tensor<Type>((Vk * static_cast<torch::Tensor>(X(t,NSL::Ellipsis())).unsqueeze(0)).contiguous());
+    };
+    const NSL::Tensor<Type> Uc(static_cast<torch::Tensor>(Uk_).contiguous().clone());
     PI_D_ = expKdiag_*NSL::LinAlg::exp(hfm_.sgn_*hfm_.mu_);
-    PI_U_ = Uk_;
-
-    SIGMA_V_=PI_V_;
     SIGMA_D_=PI_D_;
-    SIGMA_U_=PI_U_;
 
-    if (!this->hfm_.stabilityMethod.compare("SVD")) {
-        for (int t=1;t<Nt;t++) {
-      	  // PI(t)=Fk(t)...Fk(0)
-      	  vu_ = NSL::LinAlg::mat_mul(PI_V_(t,NSL::Ellipsis()),PI_U_(t-1,NSL::Ellipsis()));
-      	  vu_ *= PI_D_(t,NSL::Ellipsis()).expand_view(Nx, 1);   // O(Nx^2) left-scale
-      	  vu_ *= PI_D_(t-1,NSL::Ellipsis()).expand_view(Nx, 0); // O(Nx^2) right-scale
-      	  std::tie( uu_,dd_,vv_ ) = NSL::LinAlg::svd(vu_);
-      	  PI_U_(t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(PI_U_(t,NSL::Ellipsis()),uu_);
+    const bool svd = !this->hfm_.stabilityMethod.compare("SVD");
+    auto factor = [&](){
+        if (svd) { std::tie( uu_,dd_,vv_ ) = NSL::LinAlg::svd(vu_); }
+        else     { std::tie( uu_,dd_,vv_ ) = PropagatorTools::udt(vu_); }
+    };
+
+    // PI(0) = F_k(0), SIGMA(Nt-1) = F_k(Nt-1)
+    NSL::Tensor<Type> pU(Uc, true), pV = V0(0);
+    NSL::Tensor<Type> sU(Uc, true), sV = V0(Nt-1);
+    put_(PI_U_, 0, pU);         put_(PI_V_, 0, pV);
+    put_(SIGMA_U_, Nt-1, sU);   put_(SIGMA_V_, Nt-1, sV);
+    for (NSL::size_t t = 1; t < Nt; ++t) {
+        // PI(t)=Fk(t)...Fk(0)
+        vu_ = NSL::LinAlg::mat_mul(V0(t), pU);
+        vu_ *= PI_D_(t,NSL::Ellipsis()).expand_view(Nx, 1);   // O(Nx^2) left-scale
+        vu_ *= PI_D_(t-1,NSL::Ellipsis()).expand_view(Nx, 0); // O(Nx^2) right-scale
+        factor();
+        pU = NSL::LinAlg::mat_mul(Uc, uu_);
         PI_D_(t,NSL::Ellipsis()) = dd_;
-        PI_V_(t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vv_,PI_V_(t-1,NSL::Ellipsis()));
+        pV = NSL::LinAlg::mat_mul(vv_, pV);
+        put_(PI_U_, t, pU);  put_(PI_V_, t, pV);
 
-        // SIGMA(t)=Fk(Nt-1)...Fk(t)
-        vu_ = NSL::LinAlg::mat_mul(SIGMA_V_(Nt-t,NSL::Ellipsis()),SIGMA_U_(Nt-1-t,NSL::Ellipsis()));
-        vu_ *= SIGMA_D_(Nt-1-t,NSL::Ellipsis()).expand_view(Nx, 0); // O(Nx^2) right-scale
-        vu_ *= SIGMA_D_(Nt-t,NSL::Ellipsis()).expand_view(Nx, 1);   // O(Nx^2) left-scale
-        std::tie( uu_,dd_,vv_ ) = NSL::LinAlg::svd(vu_);
-        SIGMA_U_(Nt-1-t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(SIGMA_U_(Nt-t,NSL::Ellipsis()),uu_);
-        SIGMA_D_(Nt-1-t,NSL::Ellipsis()) = dd_;
-        SIGMA_V_(Nt-1-t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vv_,SIGMA_V_(Nt-1-t,NSL::Ellipsis()));
-        }
-    } else { //(!this->hfm_.stabilityMethod.compare("QR")) {
-       for (int t=1;t<Nt;t++) {
-      	  // PI(t)=Fk(t)...Fk(0)
-      	  vu_ = NSL::LinAlg::mat_mul(PI_V_(t,NSL::Ellipsis()),PI_U_(t-1,NSL::Ellipsis()));
-      	  vu_ *= PI_D_(t,NSL::Ellipsis()).expand_view(Nx, 1);   // O(Nx^2) left-scale
-      	  vu_ *= PI_D_(t-1,NSL::Ellipsis()).expand_view(Nx, 0); // O(Nx^2) right-scale
-      	  std::tie( uu_,dd_,vv_ ) = PropagatorTools::udt(vu_);
-      	  PI_U_(t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(PI_U_(t,NSL::Ellipsis()),uu_);
-	  PI_D_(t,NSL::Ellipsis()) = dd_;
-	  PI_V_(t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vv_,PI_V_(t-1,NSL::Ellipsis()));
-
-	  // SIGMA(t)=Fk(Nt-1)...Fk(t)
-	  vu_ = NSL::LinAlg::mat_mul(SIGMA_V_(Nt-t,NSL::Ellipsis()),SIGMA_U_(Nt-1-t,NSL::Ellipsis()));
-	  vu_ *= SIGMA_D_(Nt-1-t,NSL::Ellipsis()).expand_view(Nx, 0); // O(Nx^2) right-scale
-	  vu_ *= SIGMA_D_(Nt-t,NSL::Ellipsis()).expand_view(Nx, 1);   // O(Nx^2) left-scale
-	  std::tie( uu_,dd_,vv_ ) = PropagatorTools::udt(vu_);
-	  SIGMA_U_(Nt-1-t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(SIGMA_U_(Nt-t,NSL::Ellipsis()),uu_);
-	  SIGMA_D_(Nt-1-t,NSL::Ellipsis()) = dd_;
-	  SIGMA_V_(Nt-1-t,NSL::Ellipsis()) = NSL::LinAlg::mat_mul(vv_,SIGMA_V_(Nt-1-t,NSL::Ellipsis()));
-      }
+        // SIGMA(r)=Fk(Nt-1)...Fk(r), r = Nt-1-t
+        const NSL::size_t r = Nt - 1 - t;
+        vu_ = NSL::LinAlg::mat_mul(sV, Uc);
+        vu_ *= SIGMA_D_(r,NSL::Ellipsis()).expand_view(Nx, 0);   // O(Nx^2) right-scale
+        vu_ *= SIGMA_D_(r+1,NSL::Ellipsis()).expand_view(Nx, 1); // O(Nx^2) left-scale
+        factor();
+        sU = NSL::LinAlg::mat_mul(sU, uu_);
+        SIGMA_D_(r,NSL::Ellipsis()) = dd_;
+        sV = NSL::LinAlg::mat_mul(vv_, V0(r));
+        put_(SIGMA_U_, r, sU);  put_(SIGMA_V_, r, sV);
     }
-
 } // calcPiSigma(tsrc)
 
 

@@ -20,6 +20,11 @@
  *      timeChunk: 16              optional: time slices per block in the propagator's t > 0 steps
  *                                 (default: blocks of at most 512 MiB per (block, Nx, Nx) tensor; only
  *                                 memory and speed change, not the result)
+ *      storage: device            optional: where the U, V factors of the prefix/suffix products PI and SIGMA,
+ *                                 4 (Nt, Nx, Nx) tensors, are kept: device (default) or host (pinned host memory,
+ *                                 copied to the device block by block; for large Nt Nx^2, e.g. (7,6)x3 at Nt = 288).
+ *                                 The projected types (momentum, eigenbasis) hold no other (Nt, Nx, Nx) tensor.
+ *                                 Only memory and speed change, not the result.
  *      QR: device                 optional, GPU runs only: where the UDT factorisations happen, device
  *                                 (CUDA, columns pre-scaled, default; a non-finite result is recomputed
  *                                 on the host) or host (LAPACK). See PropagatorTools::udt.
@@ -290,6 +295,13 @@ int propagator(NSL::Parameter & params){
 
     params["Number Time Sources"] = meas["Number Time Sources"] ? meas["Number Time Sources"].as<NSL::size_t>() : NSL::size_t(1);
     if (present(meas["timeChunk"])) { params["time chunk"] = meas["timeChunk"].as<NSL::size_t>(); }
+    if (present(meas["storage"])) {
+        const std::string st = meas["storage"].as<std::string>();
+        if (st != "host" && st != "device") {
+            throw std::runtime_error(fmt::format("measurements: storage: must be host or device, not '{}'", st));
+        }
+        params["propagator storage"] = st;
+    }
 
     // where the UDT factorisations of a GPU run happen (PropagatorTools::udt)
     if (present(meas["QR"])) {

@@ -139,6 +139,62 @@ TEST_CASE("FermionPropagator: time blocks give the same propagators", "[Measurem
     std::filesystem::remove(file);
 }
 
+// params["propagator storage"] = "host" keeps the U, V factors of PI and SIGMA in host memory (pinned for CUDA) and
+// copies blocks of them to the device; the propagators are the same as with device storage, also with time blocks.
+// An unknown storage value is an error.
+TEST_CASE("FermionPropagator: host storage gives the same propagators", "[Measurements,propagator]") {
+    const NSL::size_t Nt = 8, Nx = 4;
+    NSL::Lattice::Ring<Type> lattice(Nx);
+    NSL::Parameter params;
+    params["name"] = std::string("ring");
+    params["beta"] = 2.;
+    params["Nt"] = Nt;
+    params["Nx"] = Nx;
+    params["mu"] = 0.;
+    params["device"] = NSL::Device("CPU");
+    params["overwrite"] = false;
+    params["Number Time Sources"] = NSL::size_t(1);
+
+    const std::string file = "test_fermionPropagator_storage.h5";
+    std::filesystem::remove(file);
+    NSL::H5IO h5(file, NSL::File::Truncate);
+
+    NSL::Tensor<Type> phi(Nt, Nx);
+    phi.randn();
+    phi.imag() = 0;
+    phi *= 0.8;
+
+    using Propagator = NSL::Measure::Hubbard::FermionPropagator<
+        Type, decltype(lattice), NSL::FermionMatrix::HubbardExp<Type, decltype(lattice)>>;
+    const std::vector<NSL::size_t> sources = {0, 5};
+    for (const std::string method: {"QR", "SVD"}) {
+        Propagator device(lattice, params, h5);
+        device.hfm_.stabilityMethod = method;
+        for (const NSL::size_t chunk: {NSL::size_t(1), NSL::size_t(7)}) {
+            NSL::Parameter p = params;
+            p["propagator storage"] = std::string("host");
+            p["time chunk"] = chunk;
+            Propagator host(lattice, p, h5);
+            host.hfm_.stabilityMethod = method;
+            REQUIRE(static_cast<torch::Tensor>(host.PI_U_).device() == torch::Device(torch::kCPU));
+            for (const NSL::Hubbard::Species species: {NSL::Hubbard::Particle, NSL::Hubbard::Hole}) {
+                INFO(method << ", time chunk " << chunk << ", species " << int(species));
+                const auto a = device.compute(phi, species, sources);
+                const auto b = host.compute(phi, species, sources);
+                for (std::size_t i = 0; i < sources.size(); ++i) {
+                    CHECK(maxAbsDiff(a.column[i], b.column[i]) < 1e-12);
+                    CHECK(maxAbsDiff(a.row[i], b.row[i]) < 1e-12);
+                }
+                CHECK(maxAbsDiff(a.diagonal, b.diagonal) < 1e-12);
+            }
+        }
+    }
+    NSL::Parameter bad = params;
+    bad["propagator storage"] = std::string("disk");
+    REQUIRE_THROWS(Propagator(lattice, bad, h5));
+    std::filesystem::remove(file);
+}
+
 // A component whose write was interrupted (no attributes, or 'shape' without the last attribute 'type', and wrong
 // values; seen on JURECA when the disk quota was hit) is measured again by a rerun of measure(), not kept.
 TEST_CASE("FermionPropagator: an incomplete component is measured again", "[Measurements,propagator]") {
