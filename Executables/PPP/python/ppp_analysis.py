@@ -566,15 +566,22 @@ def orbital_selection(run, cls, kind):
     return np.nonzero(eps > 0)[0] if kind == "addition" else np.nonzero(eps < 0)[0]
 
 
-def fit_exp(c, err, delta, window):
+def fit_exp(c, err, delta, window, rtol=1e-10):
     """fit c(t) = Z exp(-E t delta) on t in [window[0], window[1]] (uncorrelated weights); returns (E, Z).
     Points with c <= 0, non-finite c or err <= 0 are left out and counted in fit_exp.masked, a running total that
     callers reset and report (inside a jackknife a fluctuating point can drop out of one sample; review R3, F4);
-    with fewer than 2 points left: (nan, nan)."""
+    with fewer than 2 points left: (nan, nan).
+    Points without statistical error (err <= rtol c: an error set by rounding, e.g. the GEVP-projected correlator at
+    t0 when every jackknife sample solves its own GEVP, which is 1 by normalization) are left out too and counted
+    in fit_exp.exact: their weight (c / err)^2 would come from rounding and swamp the fit (2026-12-20: with t0 in
+    the window the fitted energy kept about 3 digits and moved by 0.1-0.3 sigma between machines)."""
     t = np.arange(window[0], window[1] + 1)
     y, s = np.asarray(c)[t], np.asarray(err)[t]
     mask = (y > 0) & np.isfinite(y) & (s > 0)
     fit_exp.masked += int((~mask).sum())
+    exact = mask & (s <= rtol * y)
+    fit_exp.exact += int(exact.sum())
+    mask &= ~exact
     if mask.sum() < 2:
         return np.nan, np.nan
     t, y, s = t[mask], y[mask], s[mask]
@@ -586,6 +593,7 @@ def fit_exp(c, err, delta, window):
 
 
 fit_exp.masked = 0
+fit_exp.exact = 0
 
 
 def signal_window(c, err, window, max_rel_err):

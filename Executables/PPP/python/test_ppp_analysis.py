@@ -241,6 +241,21 @@ def main(argv):
     cm[5] = -1.0
     pa.fit_exp(cm, 0.01 * np.abs(cm), 0.25, (2, 8))
     check(res, "fit_exp: a non-positive point is left out and counted", abs(pa.fit_exp.masked - 1), 0.5)
+    # a point without statistical error (rounding-level err, e.g. a GEVP-projected correlator at t0) is left out:
+    # its weight would swamp the fit, and the energy would depend on rounding (2026-12-20)
+    pa.fit_exp.exact = 0
+    cn = np.exp(-0.5 * 0.25 * np.arange(10)) * (1 + 0.01 * rng.normal(size=10))
+    en = 0.01 * cn
+    cr = cn.copy()
+    cr[4] = -1.0                                                           # slice 4 left out (non-positive)
+    E_ref = pa.fit_exp(cr, en, 0.25, (2, 8))[0]
+    en0 = en.copy()
+    en0[4] = 1e-16 * cn[4]
+    E_a = pa.fit_exp(cn, en0, 0.25, (2, 8))[0]
+    E_b = pa.fit_exp(cn * 62.0, en0 * 62.0 * (1 + 1e-3 * np.arange(10) * (np.arange(10) == 4)), 0.25, (2, 8))[0]
+    check(res, "fit_exp: a point with rounding-level error is left out and counted", abs(pa.fit_exp.exact - 2), 0.5)
+    check(res, "fit_exp: ... the fit is that of the other points", abs(E_a - E_ref), 1e-12)
+    check(res, "fit_exp: ... and does not depend on the rounding-level error", abs(E_a - E_b), 1e-12)
 
     # bridge link: Lambda from G(b, b) = mean of the determinant ratios |det M_p(phi + c_k)|^2 / |det M_p(phi)|^2
     import ppp_ed
