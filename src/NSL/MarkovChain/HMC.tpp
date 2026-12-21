@@ -50,7 +50,9 @@ class HMC{
      * if chain == Chain::AllStates:
      *      Returns a `std::vector<MarkovState<Type>>` of size \f(N_{conf}\f) 
      *      representing the Markov Chain where only every `saveFrequency`s 
-     *      element is returned
+     *      element is returned. Only the last state keeps its configuration;
+     *      the others keep their scalars (action, weights, acceptance, accepted)
+     *      and their configurations are in the h5 file.
      *      Usage Example: Production of independent Markov Chain
      * else:
      *      Returns a `MarkovState<Type>` produced as the \f(N_{conf}\f)s 
@@ -121,6 +123,10 @@ class HMC{
 
                 MC[n] = this->generate_(tmp);
 		        h5_.write(MC[n],fmt::format("{}/{}",baseNode,n));
+                // Release the field of state n-1: it is in the h5 file, and keeping it would hold one (Nt, Nx)
+                // field per stored configuration in memory for the whole run (on the GPU: the production memory
+                // growth seen in the trion runs, 2026-12-18). The returned chain keeps every state's scalars.
+                MC[n-1].configuration.clear();
 
                 runningAcceptance += static_cast<double>(MC[n].accepted);
                 if ((n-backWindow) > 0) {
