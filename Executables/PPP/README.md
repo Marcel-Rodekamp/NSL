@@ -128,7 +128,8 @@ python python/ppp_geometry.py perylene --bridge --mode-flips 4 ...  # multi-slic
   1. measure `type: eigenbasis` with `fermiWindow` or `eigenvalueIndices` (`Executables/Hubbard/propagator`,
      also on the stored fields of an existing ensemble);
   2. build an operator set: `python ppp_opset.py run.yml -o ops.h5 --families exciton tt` (symmetry channels;
-     families exciton, tt, particle, hole, trion+ (X+), trion-; `--symmetry tube_symmetry.h5` for tubes and tori:
+     families exciton, tt, particle (empty orbitals), hole (occupied orbitals), trion+ (X+), trion-;
+     `--symmetry tube_symmetry.h5` for tubes and tori:
      channels of definite momentum of the translations, C2' at k = -k), or with the builders of `ppp_wickn` and
      `ppp_wickn.save_operator_set`;
   3. `python ppp_reduce_wick.py run.yml --ops ops.h5 --stage1 reduced/run.h5 --bin B` (stage-1 file for the

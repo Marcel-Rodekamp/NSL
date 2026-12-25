@@ -35,12 +35,18 @@ Families (operators in source form O^+; window orbitals with eps < 0 are occupie
 state, eps > 0 empty, |eps| <= tol both):
   exciton   [c^+_c x ~c_v]^S, S = 0, 1                    energy eps_c - eps_v
   tt        two triplet excitons coupled to S = 0, 1, 2    energy sum of the two
-  particle  c^+_a (S = 1/2), hole ~c_a (S = 1/2)           energy +-eps_a
+  particle  c^+_a (S = 1/2), a empty                       energy eps_a
+  hole      ~c_a (S = 1/2), a occupied                     energy -eps_a
   trion+    [[c^+_c x ~c_v]^Sx x ~c_e]^(1/2), Sx = 0, 1,  energy eps_c - eps_v - eps_e (X+: two holes, an electron;
             e occupied)                                     charge -1)
   trion-    [[c^+_c x ~c_v]^Sx x c^+_e]^(1/2), e empty     energy eps_c - eps_v + eps_e (X-, charge +1)
 A channel of a charged trion family shares its quantum numbers with the single carrier (hole or particle) of the same
 momentum: give both families (e.g. --families hole trion+) to build the GEVP basis of that sector.
+Every operator creates its state forward in tau. The hole operator of an empty orbital (~c_LUMO) is left out although
+it has the quantum numbers of the channel: it creates no hole in the non-interacting ground state, its correlator is
+that of the occupied partner mirrored, C(beta - tau) (exact at mu = 0 on a bipartite lattice), and in a GEVP it mixes
+the electron propagating backward into the other states. The same holds for the particle operator of an occupied
+orbital.
 Each candidate is projected onto every parity character and C eigenvalue (projectors (1 + p g)/2, (1 + c C)/2).
 Within a channel, candidates are ordered by non-interacting energy and kept when they are linearly independent of
 the ones already kept (Gram-Schmidt of their normal-ordered coefficients, relative tolerance 1e-6), up to --nmax;
@@ -359,10 +365,10 @@ def candidates(eps, families, spins, tol=1e-8):
                 if len(op):
                     out.append((f"T{fam[-1]}{Sx}({c},{v};{e})", op, 1, eps[c] - eps[v] + sign * eps[e], fam))
     if "particle" in families:
-        for a in range(len(eps)):
+        for a in emp:
             out.append((f"p({a})", wn.creator_spinor(a)[HALF], 1, eps[a], "particle"))
     if "hole" in families:
-        for a in range(len(eps)):
+        for a in occ:
             out.append((f"h({a})", wn.annihilator_spinor(a)[HALF], 1, -eps[a], "hole"))
     return out
 

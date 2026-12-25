@@ -15,7 +15,8 @@
      with degenerate levels (benzene), building on the symmetry-adapted window (adapted_window) gives the same
      channels and spans as building on the measured one, and nothing is rotated without degenerate levels
   d. translations (ppp_opset --symmetry) on the 10-site (7,6) twisted torus with the trion families: momentum,
-     C2' and C labels of every operator, charge and spin of the trions, trion and carrier channels shared
+     C2' and C labels of every operator, charge and spin of the trions, trion and carrier channels shared, hole
+     operators of the occupied and particle operators of the empty orbitals only, each exactly once
 """
 
 import os
@@ -253,6 +254,7 @@ def part_d(results):
     P = wn.window_ph_matrix(Vw, r1.sublattice(K))
     dev_k = dev_p = dev_c = 0.0
     n_par = n_c = bad = shared = n_ops = 0
+    carriers = {"hole": [], "particle": []}
     for name, ch in channels.items():
         for _, op, twoS in ch["items"]:
             n_ops += 1
@@ -271,6 +273,8 @@ def part_d(results):
         for f_, (_, op, twoS) in zip(ch["families"], ch["items"]):
             if f_ in ("trion+", "trion-"):
                 bad += int(op.charge() != (-1 if f_ == "trion+" else 1) or twoS != 1)
+            if f_ in carriers:
+                carriers[f_] += sorted({a for _, fields in op.terms for _, _, a in fields})
         fams = set(ch["families"])
         shared += int(bool(fams & {"trion+"}) and "hole" in fams) + int(bool(fams & {"trion-"}) and "particle" in fams)
     results[f"d torus: momenta of {n_ops} operators in {len(channels)} channels (a1, a2 phases)"] = (dev_k, TOL)
@@ -279,6 +283,9 @@ def part_d(results):
     results["d torus: trion operators have charge -/+1 and S = 1/2"] = (float(bad), 0.5)
     results[f"d torus: trion channels shared with the single carrier of the same k ({shared})"] = (
         float(shared == 0), 0.5)
+    want = {"hole": [a for a in range(len(eps)) if eps[a] < 0], "particle": [a for a in range(len(eps)) if eps[a] > 0]}
+    results[f"d torus: holes in the {len(want['hole'])} occupied, particles in the {len(want['particle'])} empty orbitals"] = (
+        float(any(sorted(carriers[k]) != want[k] for k in want)), 0.5)
 
 
 def main():
