@@ -1,5 +1,6 @@
 #include "../test.hpp"
 #include <filesystem>
+#include <map>
 #include <memory>
 
 // NSL::Measure::Hubbard::FermionPropagator::compute (src/NSL/Measurements/Hubbard/fermionPropagator.tpp) returns
@@ -294,6 +295,148 @@ TEST_CASE("FermionPropagator: dressed source vectors in the eigenbasis", "[Measu
         CHECK_FALSE(h5->exist("ring/NonInteracting/propagator/eigenbasis/particle/dressed"));
     }
     for (const std::string & f: {fileA, fileB, fileC}) { std::filesystem::remove(f); }
+}
+
+// params["all time sources"] = true: the propagators from every time slice s to the sinks T = 0 ... T_max slices later and
+// earlier, carried from the equal-time propagators by plain multiplication, are the entries of the stable columns and
+// rows of compute() for every s, with the antiperiodic signs, at mu != 0 (which enters the factors) and with the dressed
+// source vectors. Without time sources only they and the equal-time components are measured, for the particles; the
+// other components never change, a shorter stored range is replaced and a longer one kept.
+TEST_CASE("FermionPropagator: every time slice as a source", "[Measurements,propagator]") {
+    const NSL::size_t Nt = 8, Nx = 6;
+    NSL::Lattice::Ring<Type> lattice(Nx);
+    NSL::Parameter params;
+    params["name"] = std::string("ring");
+    params["beta"] = 2.;
+    params["Nt"] = Nt;
+    params["Nx"] = Nx;
+    params["mu"] = 0.3;
+    params["device"] = NSL::Device("CPU");
+    params["overwrite"] = false;
+
+    NSL::Tensor<Type> phi(Nt, Nx);
+    phi.randn();
+    phi.imag() = 0;
+    phi *= 0.8;
+
+    using Propagator = NSL::Measure::Hubbard::FermionPropagator<
+        Type, decltype(lattice), NSL::FermionMatrix::HubbardExp<Type, decltype(lattice)>>;
+    // a run: number of time sources, all time sources, dressed sources, max tau (0: the default)
+    struct Run { NSL::size_t sources; bool all, dressed; double maxTau; };
+    auto measure = [&](NSL::H5IO & h5, const Run & run){
+        NSL::Parameter p = params;
+        p["Number Time Sources"] = run.sources;
+        p["all time sources"] = run.all;
+        p["dressed sources"] = run.dressed;
+        if (run.maxTau > 0) { p["max tau"] = run.maxTau; }
+        Propagator invM(lattice, p, h5);
+        invM.hfm_.stabilityMethod = "QR";
+        invM.measureEigenbasis(0);
+    };
+    std::vector<std::string> files;
+    auto open = [&](const std::string & name){
+        files.push_back(fmt::format("test_fermionPropagator_all_{}.h5", name));
+        std::filesystem::remove(files.back());
+        auto h5 = std::make_unique<NSL::H5IO>(files.back(), NSL::File::Truncate);
+        NSL::Tensor<Type> field(phi, true);
+        h5->write(field, "ring/markovChain/0/phi");
+        return h5;
+    };
+    auto read = [&](NSL::H5IO & h5, const std::string & node){
+        NSL::Tensor<Type> x;
+        h5.read(x, node);
+        return static_cast<torch::Tensor>(x).clone();
+    };
+    auto plain = open("plain"), both = open("both"), alone = open("alone"), later = open("later");
+    measure(*plain, {2, false, false, 0.});
+    measure(*both, {2, true, true, 0.});                   // 24/W = 12 > beta/2: every tau, T_max = Nt/2
+    measure(*alone, {0, true, false, 0.});
+    measure(*later, {2, false, false, 0.});
+    measure(*later, {2, true, false, 0.5});                // T_max = 2
+    const std::string base = "ring/markovChain/0/propagator/eigenbasis/", all = base + "particle/allTimeSources/";
+    CHECK(read(*later, all + "invM[s+T,s]").size(1) == 3);
+    measure(*later, {2, true, true, 1.0});                 // T_max = 4: measured again
+    CHECK(read(*later, all + "invM[s+T,s]").size(1) == 5);
+    measure(*later, {2, true, true, 0.5});                 // the longer range is kept
+    CHECK(read(*later, all + "invM[s,s+T]").size(1) == 5);
+
+    const torch::Tensor V = read(*both, "ring/Meta/propagator/eigenbasis/eigenvectors");
+    const torch::Tensor Vh = V.conj().transpose(0, 1);
+    Propagator spatial(lattice, params, *plain);
+    spatial.hfm_.stabilityMethod = "QR";
+    std::vector<NSL::size_t> every;
+    for (NSL::size_t s = 0; s < Nt; ++s) { every.push_back(s); }
+    const auto G = spatial.compute(phi, NSL::Hubbard::Particle, every);
+    auto project = [&](const torch::Tensor & x){ return torch::matmul(torch::matmul(Vh, x), V); };
+    double largest = 0;
+    for (NSL::H5IO * h5: {both.get(), alone.get(), later.get()}) {
+        const bool dressed = h5 != alone.get();
+        const torch::Tensor F = read(*h5, all + "invM[s+T,s]"), B = read(*h5, all + "invM[s,s+T]");
+        REQUIRE(F.sizes() == torch::IntArrayRef({int64_t(Nt), int64_t(Nt / 2 + 1), V.size(1), V.size(1)}));
+        REQUIRE(B.sizes() == F.sizes());
+        std::map<std::string, torch::Tensor> x;
+        if (dressed) {
+            for (const std::string n: {"invM[s+T,s]d[s]", "d[s]invM[s,s+T]", "d[s+T]invM[s+T,s]", "invM[s,s+T]d[s+T]", "d[s]"}) {
+                x[n] = read(*h5, all + "dressed/" + n);
+            }
+        }
+        auto field = [&](int64_t t){
+            const torch::Tensor d = static_cast<torch::Tensor>(phi).select(0, t).clone();
+            return torch::diag(d - d.mean());
+        };
+        for (int64_t s = 0; s < int64_t(Nt); ++s) {
+            const torch::Tensor d = field(s);
+            for (int64_t T = 0; T <= int64_t(Nt / 2); ++T) {
+                INFO("source " << s << ", T = " << T);
+                const torch::Tensor c = static_cast<torch::Tensor>(G.column[s]).select(0, (s + T) % Nt);
+                const torch::Tensor r = static_cast<torch::Tensor>(G.row[s]).select(0, (s + T) % Nt);
+                CHECK((F[s][T] - project(c)).abs().max().item<double>() < 1e-11);
+                CHECK((B[s][T] - project(r)).abs().max().item<double>() < 1e-11);
+                largest = std::max(largest, F[s][T].abs().max().item<double>());
+                if (dressed) {
+                    const torch::Tensor e = field((s + T) % Nt);
+                    CHECK((x["invM[s+T,s]d[s]"][s][T] - project(torch::matmul(c, d))).abs().max().item<double>() < 1e-11);
+                    CHECK((x["d[s]invM[s,s+T]"][s][T] - project(torch::matmul(d, r))).abs().max().item<double>() < 1e-11);
+                    CHECK((x["d[s+T]invM[s+T,s]"][s][T] - project(torch::matmul(e, c))).abs().max().item<double>() < 1e-11);
+                    CHECK((x["invM[s,s+T]d[s+T]"][s][T] - project(torch::matmul(r, e))).abs().max().item<double>() < 1e-11);
+                }
+            }
+            if (dressed) { CHECK((x["d[s]"][s] - project(d)).abs().max().item<double>() < 1e-13); }
+        }
+    }
+    CHECK(largest > 0.1);
+
+    // the other components are bitwise the same; without time sources there are no columns, rows and holes
+    for (const std::string species: {"particle/", "hole/"}) {
+        for (const std::string c: {"invM[t,t]", "diag(invM[t,t])", "invM[t,0]", "invM[0,t]", "invM[t,4]", "invM[4,t]"}) {
+            INFO(species << c);
+            const torch::Tensor a = read(*plain, base + species + c);
+            CHECK(torch::equal(a, read(*both, base + species + c)));
+            CHECK(torch::equal(a, read(*later, base + species + c)));
+            const bool equalTime = c.find("invM[t,t]") != std::string::npos;
+            if (species == "particle/" && equalTime) { CHECK(torch::equal(a, read(*alone, base + species + c))); }
+            else { CHECK_FALSE(alone->exist(base + species + c)); }
+        }
+    }
+    CHECK(alone->exist(base + "particle/Q"));
+    CHECK_FALSE(plain->exist(all));
+    CHECK_FALSE(alone->exist(all + "dressed"));
+    CHECK_FALSE(both->exist(base + "hole/allTimeSources"));
+    CHECK_FALSE(both->exist("ring/NonInteracting/propagator/eigenbasis/particle/allTimeSources"));
+
+    // a stored field phi = 0 is the free theory: nothing to add, and the run goes on to the other configurations
+    auto cold = open("cold");
+    NSL::Tensor<Type> zero(Nt, Nx), field(phi, true);
+    cold->write(zero, "ring/markovChain/1/phi");
+    cold->write(field, "ring/markovChain/2/phi");
+    measure(*cold, {0, true, false, 0.});
+    CHECK_FALSE(cold->exist("ring/markovChain/1/propagator"));
+    CHECK(cold->exist("ring/markovChain/2/propagator/eigenbasis/particle/allTimeSources/invM[s,s+T]"));
+
+    // errors: no time sources without all of them, and a range below one time slice
+    REQUIRE_THROWS(measure(*plain, {0, false, false, 0.}));
+    REQUIRE_THROWS(measure(*plain, {2, true, false, 0.1}));
+    for (const std::string & f: files) { std::filesystem::remove(f); }
 }
 
 // A component whose write was interrupted (no attributes, or 'shape' without the last attribute 'type', and wrong

@@ -20,10 +20,17 @@ ppp_wickn evaluated on window-projected blocks of G = M^-1. Checked:
      sinks, sinks and sources of different operator lists, sources on every and on every second slice)
   g. source operators whose carriers see the field of their time slice (correlator_dressed, one_point_dressed): every
      operator of a., every source time and tau, against the exact traces with the dressed operator of each time slice
+  h. every time slice as a source: the blocks and correlators from the datasets allTimeSources of the propagator program
+     (pairs of times at most T_max slices apart; ppp_reduce_wick.all_time_blocks), and ppp_reduce_wick.py
+     --all-time-sources on small ensemble files: other sources for the tau in between in all configurations, in none,
+     without dressed vectors, and in some configurations only
 """
 
+import contextlib
+import io
 import os
 import sys
+import tempfile
 from fractions import Fraction
 
 import numpy as np
@@ -439,8 +446,101 @@ def check_g(results, rng):
             rel(wn.one_point_dressed(ops, E, Fd[some], Bd[some], some, delta), ref)
 
 
+def write_propagators(group, G, V, phi, sources, T):
+    """the particle datasets of the propagator program (eigenbasis) for one configuration, from the full M^-1: time
+    sources `sources`, and allTimeSources up to T slices, with the dressed source vectors"""
+    def put(g, name, x):
+        d = g.create_dataset(name, data=np.asarray(x, complex).ravel())
+        d.attrs["shape"] = np.array(np.shape(x))
+
+    Nt, Vh = G.shape[0], np.conj(V).T
+    d = phi - phi.mean(axis=1, keepdims=True)
+    t = np.arange(Nt)
+    pair = {(a, b): G[a, :, b, :] for a in t for b in t}
+    put(group, "invM[t,t]", [Vh @ pair[a, a] @ V for a in t])
+    for s in sources:
+        put(group, f"invM[t,{s}]", [Vh @ pair[a, s] @ V for a in t])
+        put(group, f"invM[{s},t]", [Vh @ pair[s, a] @ V for a in t])
+        put(group, f"dressed/invM[t,{s}]", [Vh @ (pair[a, s] * d[s]) @ V for a in t])
+        put(group, f"dressed/invM[{s},t]", [(Vh * d[s]) @ pair[s, a] @ V for a in t])
+        put(group, f"dressed/d[{s}]", (Vh * d[s]) @ V)
+    one = np.ones_like(d)
+    for name, left, right, forward in (("invM[s+T,s]", one, one, True), ("invM[s,s+T]", one, one, False),
+                                       ("dressed/invM[s+T,s]d[s]", one, d, True), ("dressed/d[s]invM[s,s+T]", d, one, False),
+                                       ("dressed/d[s+T]invM[s+T,s]", d, one, True), ("dressed/invM[s,s+T]d[s+T]", one, d, False)):
+        put(group, "allTimeSources/" + name, [[(Vh * left[a]) @ pair[a, b] @ (right[b][:, None] * V) for k in range(T + 1)
+                                               for a, b in [((s + k) % Nt, s) if forward else (s, (s + k) % Nt)]] for s in t])
+    put(group, "allTimeSources/dressed/d[s]", [(Vh * d[s]) @ V for s in t])
+
+
+def check_h(results, rng):
+    # h. every time slice as a source: pairs of times at most T slices apart
+    import h5py
+    import ppp_reduce_wick as rw
+    n, m, delta = 4, 4, 0.35
+    K = lattice("triangle", n)
+    V = random_window(n, m, rng)
+    ops = operator_sets(m)
+    names = {"trion": "1+3-field hole and X+ (S=1/2, M=1/2)", "exciton": "2-field exciton singlet"}
+    with tempfile.TemporaryDirectory() as tmp:
+        wn.save_operator_set(os.path.join(tmp, "ops.h5"), {k: [(str(i), o, None) for i, o in enumerate(ops[v])]
+                                                           for k, v in names.items()}, m, V)
+        for Nt, T in ((8, 2), (6, 3), (5, 2)):            # a gap in between, none (even and odd Nt)
+            src, every, near = [0, Nt // 2], np.arange(Nt), rw.all_times(Nt, T)
+            middle = np.setdiff1d(every, near)
+            tag, ref = f"h Nt = {Nt}, T = {T}", {k: 0.0 for k in names}
+            refd, dev = {k: 0.0 for k in names}, np.zeros(3)
+            # the other sources of the two configurations, and whether these were measured with dressed vectors too
+            for h5, others, dressed in (("some.h5", (src, src), True), ("none.h5", ([], []), True),
+                                        ("before.h5", (src, src), False), ("mixed.h5", (src, []), True)):
+                with h5py.File(os.path.join(tmp, h5), "w") as f:
+                    for c in range(2):
+                        phi = np.random.default_rng(11 + c).normal(0.0, 0.7, (Nt, n)) + 0j
+                        fk = Fock(K, phi, delta)
+                        g = f.create_group(f"x/markovChain/{c}/propagator/eigenbasis/particle")
+                        write_propagators(g, fk.G, V, phi, others[c], T)
+                        if not dressed:
+                            del g["dressed"]
+                        if h5 != "some.h5":
+                            continue
+                        F, B, E = wn.blocks_from_G(fk.G, V, every)
+                        X = wn.dressed_blocks_from_G(fk.G, V, every, phi)
+                        dev[0] = max(dev[0], *(rel(a, b[:, near]) for a, b in zip(rw.all_time_blocks(g, Nt, T), (F, B))))
+                        Y = rw.all_time_blocks(g, Nt, T, dressed=True)
+                        dev[1] = max(dev[1], *(rel(a, b[:, near]) for a, b in zip(Y, X[:2])), rel(Y[2], X[2]))
+                        for k, v in names.items():
+                            plan = wn.Plan(ops[v], ops[v])
+                            C = wn.correlator(plan, F, B, E, every, average=False)
+                            dev[2] = max(dev[2], rel(wn.correlator(plan, F[:, near], B[:, near], E, every, average=False,
+                                                                   taus=near), C[..., near]))
+                            D = wn.correlator_dressed(plan, F, B, E, *X, every, delta, average=False)
+                            for acc, x in ((ref, C), (refd, D)):
+                                mean = x.mean(axis=2)
+                                mean[..., middle] = x[:, :, src][..., middle].mean(axis=2)
+                                acc[k] = acc[k] + mean / 2
+                    f["x/Meta/propagator/eigenbasis/eigenvectors"] = V.ravel()
+                    f["x/Meta/propagator/eigenbasis/eigenvectors"].attrs["shape"] = np.array(V.shape)
+                with open(os.path.join(tmp, "run.yml"), "w") as f:
+                    f.write(f"system: {{name: x, Nt: {Nt}, beta: {delta * Nt}, nions: {n}}}\nfileIO: {{h5file: {tmp}/{h5}}}\n")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rw.main([f"{tmp}/run.yml", "--ops", f"{tmp}/ops.h5", "--all-time-sources", "--dressed", "--bin", "2",
+                             "--overwrite", "-o", f"{tmp}/out.h5"])
+                with h5py.File(os.path.join(tmp, "out.h5")) as f:
+                    for node, r in (("correlator", ref), ("correlator_dressed", refd)):
+                        between = all(others) and (dressed or node == "correlator")
+                        use = every if between else near
+                        x = {k: np.moveaxis(f[f"sectors/{k}/{node}"][0], 0, 2) for k in names}
+                        results[f"{tag} reduction, {h5[:-3]}, {node}, {'2 sources' if between else 'none'} in between"] = \
+                            max(rel(x[k][..., use], r[k][..., use]) for k in names)
+                        if not between and len(middle):
+                            results[f"{tag} reduction, {h5[:-3]}, {node}: nan in between"] = \
+                                float(not all(np.isnan(x[k][..., middle]).all() for k in names))
+            for name, x in zip(("blocks", "dressed blocks", "correlators at some tau"), dev):
+                results[f"{tag} {name}"] = x
+
+
 def main(argv=None):
-    sections = "".join(sys.argv[1:] if argv is None else argv) or "abcdefg"
+    sections = "".join(sys.argv[1:] if argv is None else argv) or "abcdefgh"
     results, rng = {}, np.random.default_rng(7)
     for x in sections:
         globals()[f"check_{x}"](results, rng)

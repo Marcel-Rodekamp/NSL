@@ -327,18 +327,26 @@ class Plan:
         return sum(len(g[0]) for g in self.groups.values())
 
 
-def _stack(F, B, E, sources):
+def _times(F, E, taus):
+    """the tau (time slices) of the second axis of F and B: all Nt of them unless `taus` lists them"""
+    taus = np.arange(len(E)) if taus is None else np.asarray(taus)
+    if F.shape[1] != len(taus):
+        raise ValueError(f"the blocks have {F.shape[1]} values of tau, expected {len(taus)}")
+    return taus
+
+
+def _stack(F, B, E, sources, taus):
     """Z[type, a, b, k, tau]: the six entry types of B on every (source, tau)"""
-    n_src, Nt, m, _ = F.shape
+    m = E.shape[-1]
     sources = np.asarray(sources)
-    tt = (sources[:, None] + np.arange(Nt)[None, :]) % Nt
-    Et = E[tt]                                                  # (n_src, Nt, m, m)
+    tt = (sources[:, None] + taus[None, :]) % len(E)
+    Et = E[tt]                                                  # (n_src, n_tau, m, m)
     Es = np.broadcast_to(E[sources][:, None], Et.shape)
     I = np.eye(m)
     Bfix = B.copy()
-    Bfix[:, 0] = E[sources] - I                                 # tau = 0: annihilator at the source, creator left of it
+    Bfix[:, taus == 0] = (E[sources] - I)[:, None]              # tau = 0: annihilator at the source, creator left of it
     Z = np.stack([F, Bfix, Et, Et - I, Es, Es - I])
-    return np.ascontiguousarray(np.moveaxis(Z, (1, 2), (3, 4)))  # (6, m, m, n_src, Nt)
+    return np.ascontiguousarray(np.moveaxis(Z, (1, 2), (3, 4)))  # (6, m, m, n_src, n_tau)
 
 
 def batched_det(M):
@@ -360,6 +368,13 @@ def batched_det(M):
     return np.where(np.isnan(d), 0, d)
 
 
+def _slices(n, ks, points, limit=2 ** 28):
+    """slices of n term pairs with (k_up, k_down) = ks whose gathered matrices, k x k on `points` (source, tau), stay
+    below `limit` bytes"""
+    step = max(16, limit // (16 * max(max(ks), 1) ** 2 * points))
+    return [slice(lo, lo + step) for lo in range(0, n, step)]
+
+
 def _det(Z, blk, sl):
     """determinants (P, n_src, Nt) of one spin block of the term pairs sl"""
     types, a, b = (x[sl] for x in blk)
@@ -369,21 +384,21 @@ def _det(Z, blk, sl):
     return batched_det(np.moveaxis(M, (1, 2), (3, 4)))
 
 
-def correlator(plan, F, B, E, sources, average=True, chunk=4096):
+def correlator(plan, F, B, E, sources, average=True, taus=None):
     """C[i, j, k, tau] = <O_i(s_k + tau) O_j^+(s_k)> (physical, wrap sign included), or its mean over the sources
-    (shape (n_i, n_j, Nt)) for average = True"""
-    n_src, Nt = F.shape[:2]
+    (shape (n_i, n_j, Nt)) for average = True. taus: F, B and the result only at these tau (time slices, 0 <= tau < Nt)"""
+    taus = _times(F, E, taus)
+    n_src, n_tau = F.shape[:2]
     if not (np.isfinite(F).all() and np.isfinite(B).all() and np.isfinite(E).all()):
         raise ValueError("non-finite propagator blocks")
-    Z = _stack(F, B, E, sources)
-    out = np.zeros((plan.n_i * plan.n_j, n_src, Nt), complex)
+    Z = _stack(F, B, E, sources, taus)
+    out = np.zeros((plan.n_i * plan.n_j, n_src, n_tau), complex)
     for ks, (coef, idx, up, down) in plan.groups.items():
-        for lo in range(0, len(coef), chunk):
-            sl = slice(lo, lo + chunk)
+        for sl in _slices(len(coef), ks, n_src * n_tau):
             d = _det(Z, up, sl) * _det(Z, down, sl)
             np.add.at(out, idx[sl], coef[sl, None, None] * d)
-    out = out.reshape(plan.n_i, plan.n_j, n_src, Nt)
-    wrapped = (np.asarray(sources)[:, None] + np.arange(Nt)[None, :]) >= Nt
+    out = out.reshape(plan.n_i, plan.n_j, n_src, n_tau)
+    wrapped = (np.asarray(sources)[:, None] + taus[None, :]) >= len(E)
     out = np.where(wrapped[None, None] & (plan.parity[:, None, None, None] == 1), -out, out)
     return out.mean(axis=2) if average else out
 
@@ -436,23 +451,25 @@ def dressed_blocks_from_G(G, V, sources, phi):
     return Fd, Bd, np.array([(Vh * d[s][None, :]) @ V for s in sources])
 
 
-def correlator_dressed(plan, F, B, E, Fd, Bd, D, sources, delta, average=True, chunk=2048):
-    """K[i, j, k, tau] = d/da <O_i(s_k + tau) O_j^+(s_k; a)> at a = 0, conventions and shapes of correlator()"""
-    n_src, Nt = F.shape[:2]
+def correlator_dressed(plan, F, B, E, Fd, Bd, D, sources, delta, average=True, taus=None):
+    """K[i, j, k, tau] = d/da <O_i(s_k + tau) O_j^+(s_k; a)> at a = 0, conventions and shapes of correlator(). With
+    taus the element tau = 0 must be among them (the equal-time blocks of the source slice)"""
+    taus = _times(F, E, taus)
+    n_src, n_tau = F.shape[:2]
+    zero = int(np.flatnonzero(taus == 0)[0])
     if not all(np.isfinite(x).all() for x in (F, B, E, Fd, Bd, D)):
         raise ValueError("non-finite propagator blocks")
-    Z = _stack(F, B, E, sources)
+    Z = _stack(F, B, E, sources, taus)
     u = 1j / delta
     Bu = -u * Bd
-    Bu[:, 0] = -u * (Bd[:, 0] - D)                              # tau = 0: V^+ d (G(s, s) - 1) V, as in _stack
-    Es = np.broadcast_to(u * (Fd[:, 0] - Bd[:, 0])[:, None], F.shape)   # the same for E(s) and E(s) - 1
-    zero = np.zeros_like(F)
-    Zu = np.stack([u * Fd, Bu, zero, zero, Es, Es])
+    Bu[:, zero] = -u * (Bd[:, zero] - D)                        # tau = 0: V^+ d (G(s, s) - 1) V, as in _stack
+    Es = np.broadcast_to(u * (Fd[:, zero] - Bd[:, zero])[:, None], F.shape)   # the same for E(s) and E(s) - 1
+    none = np.zeros_like(F)
+    Zu = np.stack([u * Fd, Bu, none, none, Es, Es])
     Zu = np.ascontiguousarray(np.moveaxis(Zu, (1, 2), (3, 4)))
-    out = np.zeros((plan.n_i * plan.n_j, n_src, Nt), complex)
+    out = np.zeros((plan.n_i * plan.n_j, n_src, n_tau), complex)
     for ks, (coef, idx, up, down) in plan.groups.items():
-        for lo in range(0, len(coef), chunk):
-            sl = slice(lo, lo + chunk)
+        for sl in _slices(len(coef), ks, n_src * n_tau):
             M, X = ([_gather3(z, blk, sl) for blk in (up, down)] for z in (Z, Zu))
             det = [1.0 if m is None else batched_det(m) for m in M]
             val = 0.0
@@ -460,8 +477,8 @@ def correlator_dressed(plan, F, B, E, Fd, Bd, D, sources, delta, average=True, c
                 if M[a] is not None:
                     val = val + _det_derivative(M[a], X[a]) * det[b]
             np.add.at(out, idx[sl], coef[sl, None, None] * val)
-    out = out.reshape(plan.n_i, plan.n_j, n_src, Nt)
-    wrapped = (np.asarray(sources)[:, None] + np.arange(Nt)[None, :]) >= Nt
+    out = out.reshape(plan.n_i, plan.n_j, n_src, n_tau)
+    wrapped = (np.asarray(sources)[:, None] + taus[None, :]) >= len(E)
     out = np.where(wrapped[None, None] & (plan.parity[:, None, None, None] == 1), -out, out)
     return out.mean(axis=2) if average else out
 

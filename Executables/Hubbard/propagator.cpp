@@ -13,7 +13,7 @@
  *                                 them (both = [spatial, momentum]). Default: momentum if
  *                                 wallSources are given, eigenbasis if eigenvalueIndices or
  *                                 fermiWindow are given, otherwise spatial.
- *      Number Time Sources: 4     optional, default 1
+ *      Number Time Sources: 4     optional, default 1; 0 with allTimeSources only
  *      every: 4                   optional, default 1: measure only the configurations whose ID is a
  *                                 multiple of this number (a fixed grid, so --config and reruns do
  *                                 not shift it; components already in the file are kept)
@@ -39,6 +39,19 @@
  *                                 whose electrons and holes see the potential at their own site
  *                                 (PPP/python/ppp_reduce_wick.py --dressed). An ensemble measured without them
  *                                 gets them added by a run on the same file (the other components are kept).
+ *      allTimeSources: true       eigenbasis, charge basis only, default false: also the propagators from every time
+ *                                 slice to the sinks at most maxTau away (particles; with dressedSources also with the
+ *                                 dressed source vectors), from the equal-time propagators by plain multiplication.
+ *                                 Nt sources for one pass of the measurement, against one pass, a column and a row per
+ *                                 source and species for the time sources above (PPP/python/ppp_reduce_wick.py
+ *                                 --all-time-sources). With Number Time Sources: 0 only these propagators and the
+ *                                 equal-time ones are measured, for the particles: enough for ppp_reduce_wick.py on
+ *                                 tau <= maxTau and tau >= beta - maxTau. Adding them to a measured ensemble keeps the
+ *                                 rest.
+ *      maxTau: 8                  allTimeSources: the largest distance in time, in the units of beta. Default 24/W with
+ *                                 W the largest |eigenvalue| of the hopping matrix (8/kappa on a honeycomb lattice), at
+ *                                 most beta/2, which covers every tau. Rounding errors grow like e^(W tau); the error at
+ *                                 maxTau is checked in every configuration and logged (1e-7 at the default).
  *    stability: ...               propagators are always measured with QR (see below)
  *
  *  --config N starts at configuration N (earlier configurations are not measured),
@@ -52,6 +65,10 @@
  *                                                  only: the densities of the bridge-link weight
  *    <name>/<base>/propagator/eigenbasis/particle/dressed/invM[t,<s>]   invM[<s>,t]   d[<s>]   dressedSources:
  *                                                  <v_i|invM(t,s) d_s|v_j>, <v_i|d_s invM(s,t)|v_j>, <v_i|d_s|v_j>
+ *    <name>/<base>/propagator/eigenbasis/particle/allTimeSources/invM[s+T,s]   invM[s,s+T]   allTimeSources: entry
+ *                                                  (s, T, i, j), all s, T = 0 ... T_max; with dressedSources also
+ *                                                  allTimeSources/dressed/{invM[s+T,s]d[s], d[s]invM[s,s+T],
+ *                                                  d[s+T]invM[s+T,s], invM[s,s+T]d[s+T], d[s]}
  *    <name>/Meta/propagator/basis                  "charge" or "spin"
  *    <name>/Meta/propagator/momentum/wallSources   the sources kSink, kSrc refer to
  *    <name>/Meta/propagator/momentum/momenta       the labels, if given
@@ -312,7 +329,26 @@ int propagator(NSL::Parameter & params){
         params["dressed sources"] = true;
     }
 
+    // every time slice as a source, for sinks at most maxTau away
+    const bool allTimeSources = present(meas["allTimeSources"]) && meas["allTimeSources"].as<bool>();
+    if (allTimeSources) {
+        if (basis != "charge" || !blocks.contains("eigenbasis")) {
+            throw std::runtime_error("measurements: allTimeSources needs basis: charge and type: eigenbasis");
+        }
+        params["all time sources"] = true;
+        if (present(meas["maxTau"])) {
+            const double maxTau = meas["maxTau"].as<double>();
+            if (!(maxTau > 0)) { throw std::runtime_error(fmt::format("measurements: maxTau must be positive, got {}", maxTau)); }
+            params["max tau"] = maxTau;
+        }
+    } else if (present(meas["maxTau"])) {
+        NSL::Logger::warn("measurements: maxTau is ignored without allTimeSources: true");
+    }
+
     params["Number Time Sources"] = meas["Number Time Sources"] ? meas["Number Time Sources"].as<NSL::size_t>() : NSL::size_t(1);
+    if (params["Number Time Sources"].to<NSL::size_t>() == 0 && !(allTimeSources && blocks.size() == 1)) {
+        throw std::runtime_error("measurements: Number Time Sources: 0 needs allTimeSources: true and type: eigenbasis only");
+    }
     if (present(meas["timeChunk"])) { params["time chunk"] = meas["timeChunk"].as<NSL::size_t>(); }
     if (present(meas["storage"])) {
         const std::string st = meas["storage"].as<std::string>();

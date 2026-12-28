@@ -2,7 +2,8 @@
 """Reduction with the general Wick engine: correlator matrices of multi-fermion operators of a measured ensemble.
 
     python ppp_reduce_wick.py chain.yml --ops opset.h5 [--h5 chain.h5] [--stage1 reduced.h5 | --weights w.npz]
-                              [-o wick.h5] [--bin 1] [--max-configs N] [--sectors A,B] [--dressed] [--overwrite]
+                              [-o wick.h5] [--bin 1] [--max-configs N] [--sectors A,B] [--dressed]
+                              [--all-time-sources] [--overwrite]
 
 Input
   chain.yml, and its h5 file (fileIO: h5file) with window-projected propagators of every configuration, written by
@@ -30,6 +31,12 @@ Input
   --dressed: also the correlators with source operators whose electrons and holes see the field of the source slice
   (ppp_wickn.correlator_dressed), from the blocks eigenbasis/particle/dressed/ that the propagator program writes with
   `measurements: dressedSources: true`.
+  --all-time-sources: every time slice as a source, from the blocks eigenbasis/particle/allTimeSources/ that the
+  propagator program writes with `measurements: allTimeSources: true` ((Nt, T_max+1, m, m), sinks at most T_max slices
+  later or earlier): the correlators at tau <= T_max and tau >= Nt - T_max then average over all Nt sources (blocks
+  all_time_blocks). The tau in between come from the sources invM[t,<s>] if all configurations have them, otherwise they are
+  nan (measured with Number Time Sources: 0); keep them out of fits. The contractions take Nt (2 T_max + 1) pairs of
+  times instead of n_src Nt.
 
 Per configuration and sector (ppp_wickn.correlator, tested against exact Fock-space traces in test_ppp_wickn.py):
   correlator[i, j, tau] = 1/n_src sum_s <O_i(s + tau) O_j^+(s)>, the full (not connected) physical correlator:
@@ -54,6 +61,8 @@ Output (plain h5py; b = bin of --bin consecutive configurations; bins of weight 
   attrs                         stage = "wick", VERSION, name, Nt, Nx, beta, delta, mu, sources, m, bin, n_bins,
                                 n_configs, contact_terms = 1, wrap_sign = 1, ops_file, input_h5,
                                 disconnected ("all slices" or "sources"), weights_from ("stage1", "npz", "measured", "window", "none")
+                                with --all-time-sources: sources = all slices, all_time_range = T_max, middle_sources
+                                = the sources of the tau in between (empty: nan)
   weights                       (b,) bin averages of the weight (1 without bridge link and phase)
   config/first_id               (b,) first configuration id of every bin
   window/eigenvectors           (Nx, m) the measured window; adapted_basis (m, m) if the set has one
@@ -102,6 +111,62 @@ def dressed_blocks(group, sources, Nt):
     Fd = np.array([r1.read_tensor(g[f"invM[t,{s}]"])[(s + tt) % Nt] for s in sources])
     Bd = np.array([r1.read_tensor(g[f"invM[{s},t]"])[(s + tt) % Nt] for s in sources])
     return Fd, Bd, np.array([r1.read_tensor(g[f"d[{s}]"]) for s in sources])
+
+
+ALL_TIMES = "allTimeSources"          # propagators from every time slice (eigenbasis measurement)
+
+
+def all_time_range(chain, ids, dressed=False):
+    """T_max of the all-slice propagators (with dressed also of the dressed ones) of the configurations ids: the
+    shortest range among them"""
+    T = []
+    for i in ids:
+        g = chain[f"{i}/propagator/eigenbasis/particle"]
+        if ALL_TIMES not in g:
+            raise SystemExit(f"{g.name} has no {ALL_TIMES}: run the propagator program on the ensemble with "
+                             "measurements: allTimeSources: true (it adds them and keeps the rest)")
+        for name in ("invM[s+T,s]", "dressed/invM[s+T,s]d[s]") if dressed and "dressed" in g[ALL_TIMES] else ("invM[s+T,s]",):
+            T.append(int(g[f"{ALL_TIMES}/{name}"].attrs["shape"][1]) - 1)
+    return min(T)
+
+
+def common_sources(chain, ids, dressed=False):
+    """the time sources that every configuration in ids was measured with (with dressed: also with dressed vectors)"""
+    common = None
+    for i in ids:
+        g = chain[f"{i}/propagator/eigenbasis/particle"]
+        have = set(r1.sources_of(g))
+        if dressed:
+            have &= set(r1.sources_of(g["dressed"])) if "dressed" in g else set()
+        common = have if common is None else common & have
+    return sorted(common)
+
+
+def all_times(Nt, T):
+    """the tau (time slices) with every slice as a source: 0 ... T, and Nt - T ... Nt - 1 (sinks earlier than the source)"""
+    return np.r_[np.arange(T + 1), np.arange(max(Nt - T, T + 1), Nt)]
+
+
+def all_time_blocks(group, Nt, T, dressed=False):
+    """(F, B) of ppp_wickn with every time slice s as a source, at the tau of all_times(Nt, T); with dressed (Fd, Bd, D), the
+    source vectors dressed. The datasets hold pairs of times (s, s + T), entry (s, T): with the source at the earlier time
+    for tau = T, at the later time for tau = Nt - T, i.e. entry (s - T, T) for the source s."""
+    g = group[ALL_TIMES]
+    if dressed and "dressed" not in g:
+        raise SystemExit(f"{g.name} has no dressed source vectors: run the propagator program on the ensemble with "
+                         "measurements: allTimeSources: true, dressedSources: true (it adds them and keeps the rest)")
+    if dressed:
+        early = "dressed/invM[s+T,s]d[s]", "dressed/d[s]invM[s,s+T]"
+        late = "dressed/invM[s,s+T]d[s+T]", "dressed/d[s+T]invM[s+T,s]"
+    else:
+        early = "invM[s+T,s]", "invM[s,s+T]"
+        late = early[::-1]
+    taus = all_times(Nt, T)
+    k = Nt - taus[T + 1:]
+    s = (np.arange(Nt)[:, None] - k) % Nt
+    read = {name: r1.read_tensor(g[name]) for name in {*early, *late}}
+    out = tuple(np.concatenate([read[a][:, :T + 1], read[b][s, k]], axis=1) for a, b in zip(early, late))
+    return (*out, r1.read_tensor(g["dressed/d[s]"])) if dressed else out
 
 
 SITE_DIAG = "diag(invM[t,t])"        # site-basis diagonal of the equal-time propagator (eigenbasis measurement)
@@ -195,11 +260,15 @@ def main(argv=None):
     p.add_argument("--sectors", help="only these sectors (comma-separated names)")
     p.add_argument("--dressed", action="store_true",
                    help="also the correlators with dressed source operators (needs measurements: dressedSources)")
+    p.add_argument("--all-time-sources", action="store_true",
+                   help="every time slice as a source (needs measurements: allTimeSources)")
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--disconnected", choices=["slices", "sources"], default="sources",
                    help="estimate of the fully disconnected part <O_i><O_j^+>: the source slices of the connected "
                         "part (default) or all time slices (infinite variance on bridge-link ensembles; see above)")
     args = p.parse_args(argv)
+    if args.all_time_sources and args.disconnected == "slices":
+        p.error("--disconnected slices has nothing to add to --all-time-sources: every slice is a source")
 
     with open(args.yml) as fh:
         yml_text = fh.read()
@@ -242,7 +311,24 @@ def main(argv=None):
         probe = chain[f"{ids[0]}/propagator/eigenbasis/particle"]
         wfrom, bridge_set = weight_source(args, yml, fin, name, V, probe)
         sources = r1.sources_of(probe)
+        if not sources and not args.all_time_sources:
+            raise SystemExit(f"{h5in} has no propagators invM[t,<s>] (measured with Number Time Sources: 0): use "
+                             "--all-time-sources")
+        T_all, some, sources_dressed = 0, bool(sources), sources
+        if args.all_time_sources:
+            # the tau in between: only from sources that all configurations have (an ensemble can have configurations
+            # measured before, with sources, next to others with the all-slice propagators only)
+            T_all, sources = all_time_range(chain, ids, args.dressed), common_sources(chain, ids)
+            sources_dressed = common_sources(chain, ids, dressed=True) if args.dressed else []
+            some = some or any(r1.sources_of(chain[f"{i}/propagator/eigenbasis/particle"]) for i in ids)
     w_cfg = load_weights(wfrom, args, ids)
+    every, near = np.arange(Nt), all_times(Nt, T_all) if args.all_time_sources else np.arange(Nt)
+    middle = np.setdiff1d(every, near)                  # tau without all-slice propagators: from `sources`, or nan
+    if args.all_time_sources:
+        print(f"every time slice as a source for tau <= {T_all * beta / Nt:g} and tau >= {beta - T_all * beta / Nt:g}"
+              + ("" if not len(middle) else f"; in between {len(sources)} sources" if sources else "; nan in between")
+              + (" (not every configuration has the same other sources)" if len(middle) and some and not sources else "")
+              + ("; dressed: nan in between" if len(middle) and args.dressed and sources and sources_dressed != sources else ""))
 
     B = max(1, args.bin)
     nb = len(ids) // B
@@ -253,10 +339,12 @@ def main(argv=None):
     with h5py.File(h5in, "r") as fin, h5py.File(tmp, "w") as fo:
         a = fo.attrs
         a.update(dict(stage="wick", VERSION=VERSION, name=name, Nt=Nt, Nx=int(sysyml["nions"]), beta=beta,
-                      delta=beta / Nt, mu=mu, sources=np.array(sources), m=m, bin=B, n_bins=nb, n_configs=nb * B,
+                      delta=beta / Nt, mu=mu, sources=every if args.all_time_sources else np.array(sources), m=m, bin=B, n_bins=nb, n_configs=nb * B,
                       contact_terms=1, wrap_sign=1, ops_file=os.path.abspath(args.ops), input_h5=os.path.abspath(h5in),
                       disconnected="all slices" if shift else "sources", weights_from=wfrom,
                       input_yml_text=yml_text, created=datetime.datetime.now().isoformat(timespec="seconds")))
+        if args.all_time_sources:
+            a.update(all_time_range=T_all, middle_sources=np.array(sources if len(middle) else [], int))
         dtype_w = complex if (w_cfg is not None and np.iscomplexobj(next(iter(w_cfg.values())))) else float
         dw = fo.create_dataset("weights", (nb,), dtype_w)
         dfirst = fo.create_dataset("config/first_id", (nb,), np.int64)
@@ -283,15 +371,32 @@ def main(argv=None):
             wsum = 0.0
             for i in ids[b * B:(b + 1) * B]:
                 g = chain[f"{i}/propagator/eigenbasis/particle"]
-                F, Bk, E = blocks(g, sources, Nt)
+                E = r1.read_tensor(g["invM[t,t]"])
                 w = config_weight(wfrom, bridge_set, w_cfg, i, g, E, V)
-                Xd = dressed_blocks(g, sources, Nt) if args.dressed else None
+                # (sources, tau, F, B, dressed blocks): one set, or two with --all-time-sources (near and middle tau)
+                sets = []
+                if args.all_time_sources:
+                    sets.append((every, near, *all_time_blocks(g, Nt, T_all),
+                                 all_time_blocks(g, Nt, T_all, dressed=True) if args.dressed else None))
+                if sources and (len(middle) or not args.all_time_sources):
+                    tau = np.r_[0, middle] if args.all_time_sources else every      # tau = 0: the dressed E(s) need it
+                    F, Bk = (x[:, tau] for x in blocks(g, sources, Nt)[:2])
+                    with_d = args.dressed and (sources_dressed == sources or not args.all_time_sources)
+                    Fd, Bd, D = dressed_blocks(g, sources, Nt) if with_d else (None, None, None)
+                    sets.append((np.array(sources), tau, F, Bk, (Fd[:, tau], Bd[:, tau], D) if with_d else None))
                 if U is not None:
-                    F, Bk, E = wn.rotate_blocks(U, F, Bk, E)
-                    Xd = wn.rotate_blocks(U, *Xd) if args.dressed else None
+                    E = wn.rotate_blocks(U, E)[0]
+                    sets = [(src, tau, *wn.rotate_blocks(U, F, Bk), wn.rotate_blocks(U, *Xd) if Xd is not None else None)
+                            for src, tau, F, Bk, Xd in sets]
                 wsum = wsum + w
                 for s, (_, ops, _) in sectors.items():
-                    C = wn.correlator(plans[s], F, Bk, E, sources)          # (n, n, Nt)
+                    n = len(ops)
+                    C = np.full((n, n, Nt), np.nan, complex)
+                    K = C.copy()
+                    for src, tau, F, Bk, Xd in reversed(sets):              # tau = 0 from the first set
+                        C[..., tau] = wn.correlator(plans[s], F, Bk, E, src, taus=tau)
+                        if Xd is not None:
+                            K[..., tau] = wn.correlator_dressed(plans[s], F, Bk, E, *Xd, src, beta / Nt, taus=tau)
                     one = wn.one_point(ops, E)                               # (2, n, Nt)
                     if shift and s in neutral:
                         dD = wn.disconnected_shift(one[0], one[1], sources)
@@ -300,9 +405,9 @@ def main(argv=None):
                     acc[s][0] = acc[s][0] + w * np.moveaxis(C, 2, 0)
                     acc[s][1] = acc[s][1] + w * one.mean(axis=-1)
                     if args.dressed:
-                        K = wn.correlator_dressed(plans[s], F, Bk, E, *Xd, sources, beta / Nt)
                         acc[s][3] = acc[s][3] + w * np.moveaxis(K, 2, 0)
-                        acc[s][4] = acc[s][4] + w * wn.one_point_dressed(ops, E, *Xd[:2], sources, beta / Nt).mean(axis=1)
+                        src, _, _, _, Xd = sets[0]
+                        acc[s][4] = acc[s][4] + w * wn.one_point_dressed(ops, E, *Xd[:2], src, beta / Nt).mean(axis=1)
             dw[b] = wsum / B
             dfirst[b] = ids[b * B]
             for s in sectors:
@@ -317,7 +422,8 @@ def main(argv=None):
                 last = time.time()
                 print(f"  bin {b + 1}/{nb} ({(b + 1) * B} configurations, {time.time() - t_start:.0f} s)", flush=True)
     os.replace(tmp, out)
-    print(f"wrote {out}: {nb} bins of {B}, {len(sectors)} sectors, window of {m} orbitals, sources {sources}")
+    print(f"wrote {out}: {nb} bins of {B}, {len(sectors)} sectors, window of {m} orbitals, "
+          + ("every time slice as a source" if args.all_time_sources else f"sources {sources}"))
     return 0
 
 

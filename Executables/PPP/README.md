@@ -166,11 +166,24 @@ python python/ppp_geometry.py perylene --bridge --mode-flips 4 ...  # multi-slic
   `C + a K`; the matrix is not Hermitian. An ensemble measured before gets the dressed propagators from another run of
   `propagator` on the same file; the existing components are kept.
 
+  **Every time slice as a source.** With `measurements: allTimeSources: true` the eigenbasis measurement also writes, for
+  the particles, the propagators from every time slice s to the sinks at most `maxTau` later and earlier
+  (`allTimeSources/invM[s+T,s]`, `allTimeSources/invM[s,s+T]`, entry (s, T, i, j); with `dressedSources` also their dressed
+  versions). They come from the stable equal-time propagators of all slices, multiplied by the factors of the fermion
+  matrix, so all Nt sources cost one pass of the measurement, where `Number Time Sources: n` takes a pass with a full column
+  and row per source and species. Rounding errors grow like `e^{Wτ}` (W: largest |eigenvalue| of the hopping matrix), hence
+  `maxTau`: by default 24/W, i.e. 8/κ on honeycomb lattices, where they are about 1e-7 (checked in every configuration and
+  logged), and at most β/2, which covers every τ. `ppp_reduce_wick.py --all-time-sources` averages over all Nt sources for
+  `τ ≤ maxTau` and `τ ≥ β - maxTau`, and takes the τ in between from the other time sources if all configurations have them.
+  With `Number Time Sources: 0` nothing else is measured (particles only: `invM[t,t]`, `diag(invM[t,t])`, `Q` and
+  `allTimeSources`), at a small fraction of the cost, and the τ in between are nan in the reduced file: keep them out of the
+  fits. Both options can be added to an ensemble measured before; the existing components are kept.
+
   Values are full correlators, operator-ordered at `τ = 0`, with the antiperiodic sign applied to odd operators whose
   sink wraps around `β`. Unlike stage 2 there is no restriction to `mu = 0`; only the charge-conjugation map needs a
   bipartite lattice at `mu = 0`. `python/test_ppp_wickn.py` checks every formula against exact Fock-space traces
-  (1 to 5 fields, wrapped sinks, complex windows and fields, dressed sources), the spin-tensor property of the builders,
-  agreement with `ppp_wick`, and charge conjugation.
+  (1 to 5 fields, wrapped sinks, complex windows and fields, dressed sources, every time slice as a source), the
+  spin-tensor property of the builders, agreement with `ppp_wick`, and charge conjugation.
 
 The meta data of an ensemble contains the interaction (`<name>/Meta/PPP/{form,V,...}`).
 

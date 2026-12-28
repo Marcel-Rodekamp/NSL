@@ -551,6 +551,12 @@ def yml_text(tube, args, V, info):
         f"{_level('HOMO', -args.window[0])} .. {_level('LUMO', args.window[1])} with their degenerate partners",
         f"  Number Time Sources: {args.time_sources}",
     ]
+    if args.all_time_sources:
+        lines.append("  allTimeSources: true            # also from every time slice, to sinks at most maxTau away")
+        if args.max_tau is not None:
+            lines.append(f"  maxTau: {args.max_tau:g}".ljust(34) + "# in units of 1/kappa")
+    if args.dressed_sources:
+        lines.append("  dressedSources: true            # also source orbitals times the field of their time slice")
     if args.measure_every > 1:
         lines.append(f"  every: {args.measure_every}                        # measure configurations whose ID is a multiple")
     lines += [
@@ -642,7 +648,13 @@ def parser():
     p.add_argument("--Nmd", type=int, default=10)
     p.add_argument("--force-scan", choices=("tree", "blocked"), default="blocked")
     p.add_argument("--block-size", type=int, default=None, help="force block size (default: HubbardExp::defaultBlockSize in NSL)")
-    p.add_argument("--time-sources", type=int, default=4)
+    p.add_argument("--time-sources", type=int, default=4, help="measurements: Number Time Sources (0: only --all-time-sources)")
+    p.add_argument("--all-time-sources", action="store_true",
+                   help="measurements: allTimeSources, every time slice as a source for sinks at most --max-tau away")
+    p.add_argument("--max-tau", type=float, default=None,
+                   help="measurements: maxTau of --all-time-sources in 1/kappa (default: that of the propagator program, 8)")
+    p.add_argument("--dressed-sources", action="store_true",
+                   help="measurements: dressedSources, also source orbitals times the auxiliary field of their time slice")
     p.add_argument("--window", type=int, nargs=2, default=[1, 0], metavar=("BELOW", "ABOVE"),
                    help="measurements: fermiWindow levels below HOMO and above LUMO (default 1 0: HOMO-1 .. LUMO; "
                         "1 1 adds LUMO+1, needed for zero-momentum pairs beyond the band edge on tubes of 2+ cells)")

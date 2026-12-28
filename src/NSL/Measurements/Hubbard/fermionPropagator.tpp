@@ -9,6 +9,7 @@
 #include "propagatorTools.tpp"
 
 #include <functional>
+#include <map>
 
 namespace NSL::Measure::Hubbard {
 
@@ -116,6 +117,26 @@ class FermionPropagator: public Measurement {
      *  ppp_reduce.hole_relation_deviation), and not for the free theory, where d_s = 0. The propagators are
      *  computed once for both kinds: next to a new measurement the dressed ones cost two products with an
      *  (Nx, m) matrix per time slice; on configurations measured before only they are computed and added.
+     *
+     *  With params["all time sources"] = true also the propagators from EVERY time slice s to the sinks up to T_max
+     *  slices later and earlier (particle species, not for the free theory), entry (s, T, i, j), T = 0 ... T_max:
+     *    <basenode>/<base>/propagator/eigenbasis/particle/allTimeSources/invM[s+T,s]   <v_i | invM(s+T, s) | v_j>
+     *    <basenode>/<base>/propagator/eigenbasis/particle/allTimeSources/invM[s,s+T]   <v_i | invM(s, s+T) | v_j>
+     *  each (Nt, T_max+1, m, m), s+T taken mod Nt: the same numbers as invM[t,<s>] and invM[<s>,t]. With the dressed
+     *  sources also, in allTimeSources/dressed/, the products named like their datasets, between <v_i| and |v_j>:
+     *    invM[s+T,s]d[s]   d[s]invM[s,s+T]        the earlier time s dressed: a source at s, sinks later than it
+     *    d[s+T]invM[s+T,s]   invM[s,s+T]d[s+T]    the later time s+T dressed: a source at s+T, sinks earlier than it
+     *    d[s]                                     (Nt, m, m)
+     *  They need only the stable equal-time propagators G(s,s) of all slices, i.e. one calcPiSigma(0) and
+     *  measureDiagonal: G(s,s) and 1 - G(s,s) times the source vectors are carried to the other times by plain
+     *  multiplication with the factors F(t) of the fermion matrix and their inverses (carry_). Rounding errors grow
+     *  like e^{W tau}, W = the largest |eigenvalue| of the hopping matrix, hence the limited range:
+     *  T_max = params["max tau"] (units of beta) or by default 24/W, i.e. 8/kappa on a honeycomb lattice, and at
+     *  most Nt/2, which reaches every tau. The error at T_max is measured in every configuration and logged.
+     *  A stored range that is shorter than the requested one is measured again.
+     *  NumberTimeSources = 0 measures nothing but these, invM[t,t], diag(invM[t,t]) and Q, for the particles only:
+     *  one pass instead of 2 (species) x NumberTimeSources with a column and a row each.
+     *
      *  The selection and the vectors are recorded in <basenode>/Meta/propagator/eigenbasis and
      *  reused on later runs (PropagatorTools::recordEigenbasis).
      */
@@ -331,6 +352,136 @@ class FermionPropagator: public Measurement {
         }
     }
 
+    //! params["all time sources"] (measureEigenbasis)
+    bool allTimeSources_(){
+        return this->params_.contains("all time sources") && this->params_["all time sources"].template to<bool>();
+    }
+
+    //! T_max of the all-slice propagators in time slices (measureEigenbasis); determined once
+    int64_t allTimeSourcesRange_(){
+        if (allRange_ > 0) { return allRange_; }
+        const int64_t Nt = this->params_["Nt"].template to<NSL::size_t>();
+        const double delta = this->params_["beta"].template to<double>() / double(Nt);
+        const torch::Tensor K = static_cast<torch::Tensor>(hfm_.Lat.hopping_matrix());
+        const double W = torch::linalg_eigvalsh(K, "L").abs().max().template item<double>();
+        double maxTau = W > 0 ? 24. / W : delta * Nt;
+        if (this->params_.contains("max tau")) { maxTau = this->params_["max tau"].template to<double>(); }
+        const double slices = maxTau / delta + 1e-6;
+        if (!(slices >= 1)) {
+            throw std::invalid_argument(fmt::format("FermionPropagator: max tau = {} is shorter than one time slice ({})", maxTau, delta));
+        }
+        allRange_ = std::max<int64_t>(1, std::min<int64_t>(Nt / 2, slices >= double(Nt) ? Nt : int64_t(slices)));
+        NSL::Logger::info("Every time slice as a source: sinks up to {} time slices (tau = {:.4g}) away; rounding errors grow like e^(W tau), W tau = {:.3g}",
+            allRange_, allRange_ * delta, W * allRange_ * delta);
+        return allRange_;
+    }
+    int64_t allRange_ = 0;
+    double carryError_ = 0;      //!< the largest rounding error at T_max so far (carry_)
+
+    //! skip_ for an all-slice component, (Nt, T_max+1, ...): a stored range shorter than T is measured again
+    bool skipRange_(const std::string & node, int64_t T){
+        const std::string full = std::string(basenode_) + node;
+        if (this->h5_.exist(full) && PropagatorTools::complete(this->h5_.getFile(), full)) {
+            std::vector<NSL::size_t> shape;
+            this->h5_.getFile().getDataSet(full).getAttribute("shape").read(shape);
+            if (shape.size() == 4 && int64_t(shape[1]) < T + 1) {
+                NSL::Logger::info("{} reaches only {} time slices: measured again up to {}", full, shape[1] - 1, T);
+                this->h5_.deleteData(full);
+                return false;
+            }
+        }
+        return skip_(node);
+    }
+
+    //! The all-slice components, named as in <species>/allTimeSources/ (measureEigenbasis)
+    static std::vector<std::string> allTimesNames_(bool dressed){
+        std::vector<std::string> names = {"invM[s+T,s]", "invM[s,s+T]"};
+        if (dressed) {
+            for (const char * n: {"invM[s+T,s]d[s]", "d[s]invM[s,s+T]", "d[s+T]invM[s+T,s]", "invM[s,s+T]d[s+T]", "d[s]"}) {
+                names.push_back(std::string("dressed/") + n);
+            }
+        }
+        return names;
+    }
+
+    /*! The propagators from every time slice s to the sinks T = 0 ... Tmax slices later and earlier, from the equal-time
+     *  ones G = invM[s,s]: all components of allTimesNames_, entries (s, T, i, j). V (Nx, m) are the vectors v_j, d (Nx, Nt)
+     *  the field d_s(x) of the dressed vectors (undefined: none). With S(s) = V, or [V, d_s V], n = m or 2m columns,
+     *     x(:, s, :) = G S(s),    y(:, s, :) = G^T S'(s), S' = S with conj(V) for V,    both (Nx, Nt, n).
+     *  They are multiplied with F(t) = e^{sgn delta K} diag(phiExp(t)) e^{sgn mu}, for all s at once:
+     *     invM[s+T, s] =  F(s+T-1) ... F(s) invM[s,s],    invM[s, s+T] = -(1 - invM[s,s]) F(s)^-1 ... F(s+T-1)^-1,
+     *  with another factor -1 once s+T passes the time boundary (antiperiodic).
+     *  hfm_ must be populated with phi_. Records the rounding error at Tmax and warns above 1e-5: the difference between
+     *  the forward propagator and the same one carried from the sink, invM[t, t-T] = invM[t,t] F(t-1) ... F(t-T).
+     */
+    std::map<std::string, torch::Tensor> carry_(torch::Tensor x, torch::Tensor y, const torch::Tensor & V, const torch::Tensor & d, int64_t Tmax){
+        const int64_t Nx = x.size(0), Nt = x.size(1), m = V.size(1);
+        const bool dressed = d.defined();
+        const torch::Tensor A = static_cast<torch::Tensor>(hfm_.Lat.exp_hopping_matrix(hfm_.sgn_ * hfm_.delta_));
+        const torch::Tensor Ait = static_cast<torch::Tensor>(hfm_.Lat.exp_hopping_matrix(-hfm_.sgn_ * hfm_.delta_)).transpose(0, 1);
+        const torch::Tensor p = static_cast<torch::Tensor>(NSL::Tensor<Type>(hfm_.phiExp_ * NSL::LinAlg::exp(hfm_.sgn_ * hfm_.mu_))).transpose(0, 1);   // (Nx, Nt)
+        const torch::Tensor pi = p.reciprocal();
+        const torch::Tensor Vt = V.transpose(0, 1).contiguous(), Vh = Vt.conj().resolve_conj(), Vc = Vh.transpose(0, 1);
+        auto times = [&](const torch::Tensor & M, const torch::Tensor & z){      // M on the site index of z (Nx, Nt, k)
+            return torch::mm(M, z.reshape({Nx, Nt * z.size(2)})).reshape({M.size(0), Nt, z.size(2)});
+        };
+        auto at = [&](const torch::Tensor & q, int64_t shift){                    // q(:, s + shift) for all s
+            return torch::roll(q, {-shift}, {1}).unsqueeze(-1);
+        };
+        auto plain = [&](const torch::Tensor & z){ return z.slice(2, 0, m); };
+
+        std::map<std::string, torch::Tensor> out;
+        for (const std::string & name: allTimesNames_(dressed)) {
+            if (name != "dressed/d[s]") { out[name] = torch::empty({Nt, Tmax + 1, m, m}, x.options()); }
+        }
+        auto store = [&](int64_t T){
+            auto put = [&](const std::string & name, const torch::Tensor & value){ out.at(name).select(1, T).copy_(value); };
+            const torch::Tensor f = times(Vh, x).permute({1, 0, 2}), b = times(Vt, y).permute({1, 2, 0});   // (Nt, m, n), (Nt, n, m)
+            put("invM[s+T,s]", f.slice(2, 0, m));
+            put("invM[s,s+T]", b.slice(1, 0, m));
+            if (!dressed) { return; }
+            put("dressed/invM[s+T,s]d[s]", f.slice(2, m, 2 * m));
+            put("dressed/d[s]invM[s,s+T]", b.slice(1, m, 2 * m));
+            put("dressed/d[s+T]invM[s+T,s]", times(Vh, at(d, T) * plain(x)).permute({1, 0, 2}));
+            put("dressed/invM[s,s+T]d[s+T]", times(Vt, at(d, T) * plain(y)).permute({1, 2, 0}));
+        };
+        torch::Tensor z = plain(y).clone();                                       // (V^+ invM[t,t])^T, for the check
+        store(0);
+        plain(y) -= Vc.unsqueeze(1);                                              // -(1 - G)^T S'
+        if (dressed) { y.slice(2, m, 2 * m) -= d.unsqueeze(-1) * Vc.unsqueeze(1); }
+        for (int64_t T = 1; T <= Tmax; ++T) {
+            x = times(A, at(p, T - 1) * x);
+            y = times(Ait, at(pi, T - 1) * y);
+            x.select(1, Nt - T).neg_();                                           // s + T = Nt: over the time boundary
+            y.select(1, Nt - T).neg_();
+            store(T);
+            z = at(p, -T) * times(A.transpose(0, 1), z);                          // invM[t, t-T], t = 0 ... Nt-1
+            z.select(1, T - 1).neg_();                                            // t - T = -1: over the time boundary
+        }
+        if (dressed) {
+            out["dressed/d[s]"] = times(Vh, d.unsqueeze(-1) * V.unsqueeze(1)).permute({1, 0, 2});
+        }
+
+        // <v_i | invM[s+T, s] | v_j> at Tmax from both sides, s = t - T; relative to the largest equal-time element
+        const torch::Tensor & F = out.at("invM[s+T,s]");
+        const torch::Tensor other = torch::roll(times(Vt, z).permute({1, 2, 0}), {-Tmax}, {0});
+        const double size = std::max(1., F.select(1, 0).abs().max().template item<double>());
+        const double error = (F.select(1, Tmax) - other).abs().max().template item<double>() / size;
+        carryError_ = std::max(carryError_, error);
+        if (!(error < 1e-5)) {
+            NSL::Logger::warn("Every time slice as a source: rounding error {:.1e} at {} time slices; use a smaller maxTau", error, Tmax);
+        }
+        return out;
+    }
+
+    //! Writes an all-slice component x at node; nothing if it has a non-finite entry
+    void writeAllTimes_(const torch::Tensor & x, const std::string & node){
+        NSL::Stop::WriteGuard writing;
+        NSL::Tensor<Type> out(x.contiguous());
+        PropagatorTools::requireFinite(out, std::string(basenode_) + node);
+        this->h5_.write(out, std::string(basenode_) + node);
+    }
+
     //! Projected propagators (block "momentum" or "eigenbasis") of the configuration in phi_
     void measureProjected_(const std::string & block, NSL::Tensor<Type> & w, NSL::size_t NumberTimeSources, NSL::size_t cfgID);
 
@@ -534,7 +685,14 @@ template<
 void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(const std::string & block, NSL::Tensor<Type> & w, NSL::size_t NumberTimeSources, NSL::size_t cfgID){
     const bool free = (phi_ == Type(0)).all();
     const NSL::size_t Nt = this->params_["Nt"].template to<NSL::size_t>();
-    const NSL::size_t tsrcStep = ceil((Nt+0.0)/NumberTimeSources);
+    // every time slice as a source (measureEigenbasis); without time sources only these and the diagonal, particles only
+    const bool allTimes = block == "eigenbasis" && !free && allTimeSources_();
+    const bool columns = NumberTimeSources > 0;
+    if (!columns && !(block == "eigenbasis" && allTimeSources_())) {
+        throw std::invalid_argument("FermionPropagator: Number Time Sources = 0 needs the eigenbasis projection with all time sources");
+    }
+    if (!columns && free) { return; }          // a stored phi = 0: the free theory, measured with one source
+    const NSL::size_t tsrcStep = columns ? NSL::size_t(ceil((Nt+0.0)/NumberTimeSources)) : Nt;
     const NSL::size_t Nx = this->params_["Nx"].template to<NSL::size_t>();
     NSL::size_t kept = 0;
     // a momentum component is a group with one dataset per (kSink, kSrc) pair of the wall sources w
@@ -551,6 +709,7 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
         return PropagatorTools::projectAll(NSL::Tensor<Type>(static_cast<torch::Tensor>(G).unsqueeze(0)), w).select(0, 0);
     };
     for (const NSL::Hubbard::Species species: {NSL::Hubbard::Particle, NSL::Hubbard::Hole}) {
+        if (!columns && species == NSL::Hubbard::Hole) { continue; }
         species_ = species;
         for (NSL::size_t tsrc = 0; tsrc < Nt; tsrc += tsrcStep) {
             // the fermion matrix and the prefix/suffix products of this source time are
@@ -586,9 +745,11 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
                 if (needP) { writeProjected_(P, block, node); }
                 if (needX) { writeProjected_(X, block, nodeDressed); }
             };
-            component(fmt::format("invM[t,{}]", tsrc), dress ? d.unsqueeze(0) : d, [&](const Sink & sink){ measureColumn(tsrc, sink); });
-            component(fmt::format("invM[{},t]", tsrc), dress ? d.unsqueeze(1) : d, [&](const Sink & sink){ measureRow(tsrc, sink); });
-            if (dress) {
+            if (columns) {
+                component(fmt::format("invM[t,{}]", tsrc), dress ? d.unsqueeze(0) : d, [&](const Sink & sink){ measureColumn(tsrc, sink); });
+                component(fmt::format("invM[{},t]", tsrc), dress ? d.unsqueeze(1) : d, [&](const Sink & sink){ measureRow(tsrc, sink); });
+            }
+            if (columns && dress) {
                 const std::string nodeD = node_(block, free, cfgID, fmt::format("dressed/d[{}]", tsrc));
                 if (skip_(nodeD)) { ++kept; }
                 else if (!NSL::Stop::requested()) {
@@ -607,8 +768,28 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
                 const bool site = block == "eigenbasis";
                 const bool needD = !skip_(nodeD, leaves), needQ = !skip_(nodeQ), needS = site && !skip_(nodeS);
                 kept += !needD + !needQ + (site && !needS);
-                if ((needD || needQ || needS) && !NSL::Stop::requested()) {
+                // every time slice as a source: the components that are missing (or have a shorter range)
+                std::vector<std::string> missing;
+                if (allTimes && species == NSL::Hubbard::Particle) {
+                    for (const std::string & name: allTimesNames_(dress)) {
+                        if (skipRange_(node_(block, free, cfgID, "allTimeSources/" + name), allTimeSourcesRange_())) { ++kept; }
+                        else { missing.push_back(name); }
+                    }
+                }
+                const bool slices = !missing.empty();
+                if ((needD || needQ || needS || slices) && !NSL::Stop::requested()) {
                     prepare();
+                    // invM[t,t] times the source vectors of every time slice (carry_): V, with dressing also d_t V
+                    torch::Tensor V, ds, x, y;
+                    if (slices) {
+                        V = W.select(0, 0).transpose(0, 1).contiguous();                                   // (Nx, m)
+                        if (dress) {
+                            const torch::Tensor f = static_cast<torch::Tensor>(phi_);
+                            ds = (f - f.mean(1, true)).transpose(0, 1).contiguous();                       // (Nx, Nt)
+                        }
+                        x = torch::empty({int64_t(Nx), int64_t(Nt), (dress ? 2 : 1) * V.size(1)}, W.options());
+                        y = torch::empty_like(x);
+                    }
                     torch::Tensor P = needD ? newP() : torch::Tensor();
                     torch::Tensor Sd = needS ? torch::empty({int64_t(Nt), int64_t(Nx)}, W.options()) : torch::Tensor();
                     Type Q = 0;
@@ -617,6 +798,18 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
                         if (needD) { P.select(0, int64_t(t)).copy_(projectOne(G)); }
                         if (needS) { Sd.select(0, int64_t(t)).copy_(torch::diagonal(static_cast<torch::Tensor>(G), 0, -2, -1)); }
                         if (needQ) { Q += NSL::LinAlg::diag(G).sum(); }
+                        if (slices) {
+                            const torch::Tensor g = static_cast<torch::Tensor>(G);
+                            torch::Tensor S = V;
+                            torch::Tensor Sc = V.conj().resolve_conj();
+                            if (dress) {
+                                const torch::Tensor dt = ds.select(1, int64_t(t)).unsqueeze(1);
+                                S = torch::cat({S, dt * S}, 1);
+                                Sc = torch::cat({Sc, dt * Sc}, 1);
+                            }
+                            x.select(1, int64_t(t)).copy_(torch::mm(g, S));
+                            y.select(1, int64_t(t)).copy_(torch::mm(g.transpose(0, 1), Sc));
+                        }
                     }));
                     if (needD) { writeProjected_(P, block, nodeD); }
                     if (needS) { writeSiteDiagonal_(Sd, nodeS); }
@@ -624,6 +817,12 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
                         Q /= Type(Nt);
                         PropagatorTools::requireFiniteScalar(Q, std::string(basenode_) + nodeQ);
                         this->h5_.write(Q, std::string(basenode_) + nodeQ);
+                    }
+                    if (slices) {
+                        const std::map<std::string, torch::Tensor> all = carry_(x, y, V, ds, allTimeSourcesRange_());
+                        for (const std::string & name: missing) {
+                            writeAllTimes_(all.at(name), node_(block, free, cfgID, "allTimeSources/" + name));
+                        }
                     }
                 }
             }
@@ -669,6 +868,9 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureEigenbasis(NS
 
     const NSL::size_t NumberTimeSources = this->params_["Number Time Sources"].template to<NSL::size_t>();
     forConfigurations_(startConfig, [&](NSL::size_t cfgID){ measureEigenbasis(NumberTimeSources, cfgID); });
+    if (carryError_ > 0) {
+        NSL::Logger::info("Every time slice as a source: largest rounding error at {} time slices: {:.1e}", allRange_, carryError_);
+    }
 } // measureEigenbasis(startConfig)
 
 template<
