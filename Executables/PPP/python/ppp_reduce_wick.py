@@ -2,7 +2,7 @@
 """Reduction with the general Wick engine: correlator matrices of multi-fermion operators of a measured ensemble.
 
     python ppp_reduce_wick.py chain.yml --ops opset.h5 [--h5 chain.h5] [--stage1 reduced.h5 | --weights w.npz]
-                              [-o wick.h5] [--bin 1] [--max-configs N] [--sectors A,B] [--overwrite]
+                              [-o wick.h5] [--bin 1] [--max-configs N] [--sectors A,B] [--dressed] [--overwrite]
 
 Input
   chain.yml, and its h5 file (fileIO: h5file) with window-projected propagators of every configuration, written by
@@ -27,6 +27,9 @@ Input
   A partial window measured before diag(invM[t,t]) existed: rerun the propagator measurement on the stored fields
   (it adds only that dataset and keeps the rest), or give --stage1 or --weights.
   --sectors: only these sectors of the set (comma-separated names).
+  --dressed: also the correlators with source operators whose electrons and holes see the field of the source slice
+  (ppp_wickn.correlator_dressed), from the blocks eigenbasis/particle/dressed/ that the propagator program writes with
+  `measurements: dressedSources: true`.
 
 Per configuration and sector (ppp_wickn.correlator, tested against exact Fock-space traces in test_ppp_wickn.py):
   correlator[i, j, tau] = 1/n_src sum_s <O_i(s + tau) O_j^+(s)>, the full (not connected) physical correlator:
@@ -43,6 +46,9 @@ Per configuration and sector (ppp_wickn.correlator, tested against exact Fock-sp
       median). ppp_analysis.WickChain subtracts a stored shift by default.
   expectation[:, i] = (<O_i>, <O_i^+>), averaged over all time slices; subtract <O_i><O_j^+> (ensemble averages)
       in the analysis for operators with the quantum numbers of the vacuum
+  with --dressed: correlator_dressed[i, j, tau] = K_ij(tau) and expectation_dressed[j], the first derivatives of
+      <O_i(s + tau) O_j^+(s; a)> and <O_j^+(s; a)> in the strength a of the dressing (sink operators plain), averaged
+      over the source slices. a is chosen in the analysis: the correlator of the dressed sources is C + a K
 
 Output (plain h5py; b = bin of --bin consecutive configurations; bins of weight * value, as in stage 2):
   attrs                         stage = "wick", VERSION, name, Nt, Nx, beta, delta, mu, sources, m, bin, n_bins,
@@ -54,6 +60,7 @@ Output (plain h5py; b = bin of --bin consecutive configurations; bins of weight 
   sectors/<name>/{labels, charge, twoS, twoM}
   sectors/<name>/correlator     (b, Nt, n, n) complex
   sectors/<name>/expectation    (b, 2, n) complex
+  sectors/<name>/correlator_dressed   (b, Nt, n, n) complex, expectation_dressed (b, n) complex: with --dressed
   sectors/<name>/disconnected_shift  (b, Nt, n, n) complex, neutral S_z = 0 sectors with --disconnected slices:
                                 the all-slice minus the source estimate of the disconnected part, already in
                                 `correlator` (correlator - disconnected_shift = the source estimate, VERSION 1)
@@ -84,6 +91,17 @@ def blocks(group, sources, Nt):
     F = np.array([r1.read_tensor(group[f"invM[t,{s}]"])[(s + tt) % Nt] for s in sources])
     B = np.array([r1.read_tensor(group[f"invM[{s},t]"])[(s + tt) % Nt] for s in sources])
     return F, B, r1.read_tensor(group["invM[t,t]"])
+
+
+def dressed_blocks(group, sources, Nt):
+    """(Fd, Bd, D) of one configuration, the blocks with the dressed source vectors (ppp_wickn.correlator_dressed)"""
+    if "dressed" not in group:
+        raise SystemExit(f"{group.name} has no dressed source vectors: run the propagator program on the ensemble with "
+                         "measurements: dressedSources: true (it adds them and keeps the rest)")
+    g, tt = group["dressed"], np.arange(Nt)
+    Fd = np.array([r1.read_tensor(g[f"invM[t,{s}]"])[(s + tt) % Nt] for s in sources])
+    Bd = np.array([r1.read_tensor(g[f"invM[{s},t]"])[(s + tt) % Nt] for s in sources])
+    return Fd, Bd, np.array([r1.read_tensor(g[f"d[{s}]"]) for s in sources])
 
 
 SITE_DIAG = "diag(invM[t,t])"        # site-basis diagonal of the equal-time propagator (eigenbasis measurement)
@@ -175,6 +193,8 @@ def main(argv=None):
     p.add_argument("--bin", type=int, default=1)
     p.add_argument("--max-configs", type=int, default=0)
     p.add_argument("--sectors", help="only these sectors (comma-separated names)")
+    p.add_argument("--dressed", action="store_true",
+                   help="also the correlators with dressed source operators (needs measurements: dressedSources)")
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--disconnected", choices=["slices", "sources"], default="sources",
                    help="estimate of the fully disconnected part <O_i><O_j^+>: the source slices of the connected "
@@ -254,17 +274,21 @@ def main(argv=None):
             dsets[s] = (g.create_dataset("correlator", (nb, Nt, n, n), complex),
                         g.create_dataset("expectation", (nb, 2, n), complex),
                         g.create_dataset("disconnected_shift", (nb, Nt, n, n), complex)
-                        if (shift and s in neutral) else None)
+                        if (shift and s in neutral) else None,
+                        (g.create_dataset("correlator_dressed", (nb, Nt, n, n), complex),
+                         g.create_dataset("expectation_dressed", (nb, n), complex)) if args.dressed else None)
         chain = fin[f"{name}/markovChain"]
         for b in range(nb):
-            acc = {s: [0.0, 0.0, 0.0] for s in sectors}
+            acc = {s: [0.0, 0.0, 0.0, 0.0, 0.0] for s in sectors}
             wsum = 0.0
             for i in ids[b * B:(b + 1) * B]:
                 g = chain[f"{i}/propagator/eigenbasis/particle"]
                 F, Bk, E = blocks(g, sources, Nt)
                 w = config_weight(wfrom, bridge_set, w_cfg, i, g, E, V)
+                Xd = dressed_blocks(g, sources, Nt) if args.dressed else None
                 if U is not None:
                     F, Bk, E = wn.rotate_blocks(U, F, Bk, E)
+                    Xd = wn.rotate_blocks(U, *Xd) if args.dressed else None
                 wsum = wsum + w
                 for s, (_, ops, _) in sectors.items():
                     C = wn.correlator(plans[s], F, Bk, E, sources)          # (n, n, Nt)
@@ -275,6 +299,10 @@ def main(argv=None):
                         acc[s][2] = acc[s][2] + w * np.moveaxis(dD, 2, 0)
                     acc[s][0] = acc[s][0] + w * np.moveaxis(C, 2, 0)
                     acc[s][1] = acc[s][1] + w * one.mean(axis=-1)
+                    if args.dressed:
+                        K = wn.correlator_dressed(plans[s], F, Bk, E, *Xd, sources, beta / Nt)
+                        acc[s][3] = acc[s][3] + w * np.moveaxis(K, 2, 0)
+                        acc[s][4] = acc[s][4] + w * wn.one_point_dressed(ops, E, *Xd[:2], sources, beta / Nt).mean(axis=1)
             dw[b] = wsum / B
             dfirst[b] = ids[b * B]
             for s in sectors:
@@ -282,6 +310,9 @@ def main(argv=None):
                 dsets[s][1][b] = acc[s][1] / B
                 if dsets[s][2] is not None:
                     dsets[s][2][b] = acc[s][2] / B
+                if dsets[s][3] is not None:
+                    dsets[s][3][0][b] = acc[s][3] / B
+                    dsets[s][3][1][b] = acc[s][4] / B
             if time.time() - last > 60 or b == nb - 1:
                 last = time.time()
                 print(f"  bin {b + 1}/{nb} ({(b + 1) * B} configurations, {time.time() - t_start:.0f} s)", flush=True)

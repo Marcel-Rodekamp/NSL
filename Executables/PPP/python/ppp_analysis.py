@@ -915,19 +915,34 @@ class WickChain:
         """bins of weight * (<O_i>, <O_i^+>), (nbins, 2, n)"""
         return self._read(f"sectors/{sector}/expectation", rebin)
 
+    def dressed(self, sector, rebin=1, t=None):
+        """bins of weight * (K, <O_j^+>'), the derivatives of the correlator and of <O_j^+> in the strength of the
+        dressing of the source operators (ppp_reduce_wick.py --dressed); shapes (nbins, Nt, n, n) and (nbins, n)"""
+        return (self._read(f"sectors/{sector}/correlator_dressed", rebin, t),
+                self._read(f"sectors/{sector}/expectation_dressed", rebin))
 
-def wick_bins(chains, sector, binsize, t=None, subtract_vacuum=False, real=True):
+
+def wick_bins(chains, sector, binsize, t=None, subtract_vacuum=False, real=True, dressing=0.0):
     """reweighted pseudo-bins of a sector's correlator matrix over the chains of a run, (nbins, Nt, n, n) (or
     (nbins, n, n) at time slice t). subtract_vacuum: subtract <O_i><O_j^+> with the ensemble averages (operators with
     the quantum numbers of the vacuum). real: True, the real part, symmetrized (Hermitian operator bases at mu = 0);
     "hermitian": complex, the Hermitian part (operators with complex coefficients or complex orbitals, e.g. definite
     momentum: the real part keeps the energies but two real vectors per state halve what the GEVP resolves);
-    False: as measured."""
+    False: as measured.
+    dressing: strength a (in the units of beta) of source operators that see the field, <O_i(tau) O_j^+(0; a)> = C + a K
+    (ppp_wickn.correlator_dressed; files of ppp_reduce_wick.py --dressed). The sinks stay plain, so this matrix is not
+    Hermitian and needs real = False."""
+    if dressing and real:
+        raise ValueError("a correlator matrix with dressed sources and plain sinks is not Hermitian: use real=False")
     w = np.concatenate([c.weights(c.rebin(binsize)) for c in chains])
     C = reweight(np.concatenate([c.correlator(sector, c.rebin(binsize), t) for c in chains]), w)
+    K = [c.dressed(sector, c.rebin(binsize), t) for c in chains] if dressing else None
+    if dressing:
+        C = C + dressing * reweight(np.concatenate([k[0] for k in K]), w)
     if subtract_vacuum:
         ex = reweight(np.concatenate([c.expectation(sector, c.rebin(binsize)) for c in chains]), w).mean(axis=0)
-        C = C - np.outer(ex[0], ex[1])
+        source = ex[1] + (dressing * reweight(np.concatenate([k[1] for k in K]), w).mean(axis=0) if dressing else 0.0)
+        C = C - np.outer(ex[0], source)
     if real == "hermitian":
         C = 0.5 * (C + np.conj(np.swapaxes(C, -1, -2)))
     elif real:

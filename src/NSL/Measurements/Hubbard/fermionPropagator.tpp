@@ -106,6 +106,16 @@ class FermionPropagator: public Measurement {
      *  weight 1/Lambda of the configuration (ppp_reduce.bridge_lambda) also when the window is partial.
      *  It is a separate component: a run on configurations measured before it was written adds it
      *  and keeps the rest.
+     *  With params["dressed sources"] = true also the propagators whose source vectors carry the field
+     *  of their own time slice, d_s(x) = phi(s, x) - mean_x phi(s, x), for every source time s:
+     *    <basenode>/<base>/propagator/eigenbasis/particle/dressed/invM[t,<s>]   <v_i | invM(t, s) d_s | v_j>, (Nt, m, m)
+     *    <basenode>/<base>/propagator/eigenbasis/particle/dressed/invM[<s>,t]   <v_i | d_s invM(s, t) | v_j>, (Nt, m, m)
+     *    <basenode>/<base>/propagator/eigenbasis/particle/dressed/d[<s>]        <v_i | d_s | v_j>, (m, m)
+     *  They give the correlators of operators whose electrons and holes see the potential at their own site
+     *  (ppp_wickn.correlator_dressed). Particle species only (the hole propagators are the same numbers, see
+     *  ppp_reduce.hole_relation_deviation), and not for the free theory, where d_s = 0. The propagators are
+     *  computed once for both kinds: next to a new measurement the dressed ones cost two products with an
+     *  (Nx, m) matrix per time slice; on configurations measured before only they are computed and added.
      *  The selection and the vectors are recorded in <basenode>/Meta/propagator/eigenbasis and
      *  reused on later runs (PropagatorTools::recordEigenbasis).
      */
@@ -529,6 +539,9 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
     NSL::size_t kept = 0;
     // a momentum component is a group with one dataset per (kSink, kSrc) pair of the wall sources w
     const std::size_t leaves = block == "momentum" ? std::size_t(w.shape(0) * w.shape(0)) : 0;
+    // source vectors that carry the field of their time slice, next to the plain ones (measureEigenbasis)
+    const bool dressedSources = block == "eigenbasis" && this->params_.contains("dressed sources")
+        && this->params_["dressed sources"].template to<bool>();
 
     // the components arrive slice by slice (Sink) and are projected at once: corr_ is not used. projectOne(G)
     // is PropagatorTools::projectAll of the single slice G, (K, B, K, B).
@@ -549,17 +562,41 @@ void FermionPropagator<Type,LatticeType,FermionMatrixType>::measureProjected_(co
                 calcPiSigma(tsrc);
                 ready = true;
             };
-            auto component = [&](const std::string & name, auto && compute){
+            // d_s(x) = phi(s, x) - mean_x phi(s, x) of the source slice, as the factor of the source index of
+            // invM: its columns (1, Nx) in invM[t, s], its rows (Nx, 1) in invM[s, t]
+            const bool dress = dressedSources && species == NSL::Hubbard::Particle && !free;
+            torch::Tensor d;
+            if (dress) {
+                d = static_cast<torch::Tensor>(phi_).select(0, int64_t(tsrc));
+                d = d - d.mean();
+            }
+            // one pass over the time slices fills the component and its version with the dressed source vectors
+            auto component = [&](const std::string & name, const torch::Tensor & factor, auto && compute){
                 const std::string node = node_(block, free, cfgID, name);
-                if (skip_(node, leaves)) { ++kept; return; }
-                if (NSL::Stop::requested()) { return; }
+                const std::string nodeDressed = node_(block, free, cfgID, "dressed/" + name);
+                const bool needP = !skip_(node, leaves), needX = dress && !skip_(nodeDressed);
+                kept += !needP + (dress && !needX);
+                if (!(needP || needX) || NSL::Stop::requested()) { return; }
                 prepare();
-                torch::Tensor P = newP();
-                compute(Sink([&](NSL::size_t t, const NSL::Tensor<Type> & G){ P.select(0, int64_t(t)).copy_(projectOne(G)); }));
-                writeProjected_(P, block, node);
+                torch::Tensor P = needP ? newP() : torch::Tensor(), X = needX ? newP() : torch::Tensor();
+                compute(Sink([&](NSL::size_t t, const NSL::Tensor<Type> & G){
+                    if (needP) { P.select(0, int64_t(t)).copy_(projectOne(G)); }
+                    if (needX) { X.select(0, int64_t(t)).copy_(projectOne(NSL::Tensor<Type>(static_cast<torch::Tensor>(G) * factor))); }
+                }));
+                if (needP) { writeProjected_(P, block, node); }
+                if (needX) { writeProjected_(X, block, nodeDressed); }
             };
-            component(fmt::format("invM[t,{}]", tsrc), [&](const Sink & sink){ measureColumn(tsrc, sink); });
-            component(fmt::format("invM[{},t]", tsrc), [&](const Sink & sink){ measureRow(tsrc, sink); });
+            component(fmt::format("invM[t,{}]", tsrc), dress ? d.unsqueeze(0) : d, [&](const Sink & sink){ measureColumn(tsrc, sink); });
+            component(fmt::format("invM[{},t]", tsrc), dress ? d.unsqueeze(1) : d, [&](const Sink & sink){ measureRow(tsrc, sink); });
+            if (dress) {
+                const std::string nodeD = node_(block, free, cfgID, fmt::format("dressed/d[{}]", tsrc));
+                if (skip_(nodeD)) { ++kept; }
+                else if (!NSL::Stop::requested()) {
+                    NSL::Stop::WriteGuard writing;
+                    NSL::Tensor<Type> D(projectOne(NSL::Tensor<Type>(torch::diag(d))).select(2, 0).select(0, 0).contiguous());
+                    this->h5_.write(D, std::string(basenode_) + nodeD);
+                }
+            }
 
             // the diagonal, and Q = 1/Nt sum_t Tr invM[t,t], use the products of source time 0; the eigenbasis
             // block also keeps the site-basis diagonal of invM[t,t] (the bridge-link weights)

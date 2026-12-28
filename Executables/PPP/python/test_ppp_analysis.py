@@ -146,6 +146,34 @@ def main(argv):
         check(res, "clip_window: ends at t_tail, None if < 3 slices",
               float(pa.clip_window((2, 12), 8) != (2, 8)) + float(pa.clip_window((7, 12), 8) is not None), 0.5)
 
+    # wick_bins with dressed source operators: the reweighted bins of C + a K, the vacuum term with <O_j^+> + a <O_j^+>'
+    with tempfile.TemporaryDirectory() as tmp:
+        path, nb, Ntw, nw, a = os.path.join(tmp, "r_c00.h5"), 40, 6, 3, 0.11
+        rng_d = np.random.default_rng(8)
+        cplx = lambda *shape: 1.0 + 0.1 * (rng_d.normal(size=shape) + 1j * rng_d.normal(size=shape))    # noqa: E731
+        C, K, ex, dex, w = cplx(nb, Ntw, nw, nw), cplx(nb, Ntw, nw, nw), cplx(nb, 2, nw), cplx(nb, nw), rng_d.uniform(1, 2, nb)
+        with h5py.File(path, "w") as f:
+            f.attrs.update(dict(stage="wick", Nt=Ntw, delta=0.25, bin=1, sources=[0], m=2))
+            f["config/first_id"], f["weights"] = np.arange(nb), w
+            g = f.create_group("sectors/s")
+            g["labels"] = np.array([b"a", b"b", b"c"])
+            g["charge"], g["twoS"], g["twoM"] = 0, 0, 0
+            g["correlator"], g["expectation"], g["correlator_dressed"], g["expectation_dressed"] = C, ex, K, dex
+        chain = [pa.WickChain(path)]
+        two = lambda x: x.reshape(nb // 2, 2, *x.shape[1:]).mean(axis=1)                                 # noqa: E731
+        ref = pa.reweight(two(C + a * K), two(w))
+        check(res, "wick_bins with dressing = reweighted bins of C + a K",
+              np.abs(pa.wick_bins(chain, "s", 2, real=False, dressing=a) - ref).max(), 1e-12)
+        m1, m2 = pa.reweight(two(ex), two(w)).mean(axis=0), pa.reweight(two(dex), two(w)).mean(axis=0)
+        check(res, "wick_bins with dressing: vacuum term, one time slice",
+              np.abs(pa.wick_bins(chain, "s", 2, t=4, subtract_vacuum=True, real=False, dressing=a)
+                     - (ref[:, 4] - np.outer(m1[0], m1[1] + a * m2))).max(), 1e-12)
+        try:
+            pa.wick_bins(chain, "s", 2, dressing=a)
+            check(res, "wick_bins with dressing refuses to symmetrize", 1.0, 0.5)
+        except ValueError:
+            check(res, "wick_bins with dressing refuses to symmetrize", 0.0, 0.5)
+
     # binned h5 reads of one time slice = time slice of the binned read
     with h5py.File("tail_test.h5", "w", driver="core", backing_store=False) as f:
         ds = f.create_dataset("x", data=rng.normal(size=(23, 7, 3, 3)) + 1j * rng.normal(size=(23, 7, 3, 3)))

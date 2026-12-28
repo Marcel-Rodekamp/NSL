@@ -408,6 +408,84 @@ def disconnected_shift(a, b, sources):
     return d_all - d_src
 
 
+# --- source operators whose carriers see the field -----------------------------------------------------------------------
+# A dressed source operator O_j^+(s; a) is O_j^+(s) with every field of it multiplied, site by site, by a factor that
+# depends on the auxiliary field of its own time slice s, kept to first order in the strength a:
+#     electron:  c^+_b -> sum_x v_b(x) (1 + a u(x)) c^+_x         u(x) = i d_s(x) / delta
+#     hole:      c_a   -> sum_x conj(v_a(x)) (1 - a u(x)) c_x      d_s(x) = phi(s, x) - mean_x phi(s, x)
+# Under the path integral -i phi / delta stands for the potential V q of the charges, so a (units of 1/energy, like
+# delta) says how strongly the amplitude of a carrier reacts to the potential at its own site. The mean over the sites
+# couples only to the total charge and would add noise. Dressed and plain sources give the same energies.
+#     <O_i(s + tau) O_j^+(s; a)> = C_ij(tau) + a K_ij(tau),   K = correlator_dressed(...),   C = correlator(...)
+# K is the first derivative of the determinants of C under
+#     F -> F + (i a / delta) V^+ G(s + tau, s) d_s V,    B -> B - (i a / delta) V^+ d_s G(s, s + tau) V
+# and, for two fields of the source, E(s) -> E(s) + (i a / delta) V^+ (G(s, s) d_s - d_s G(s, s)) V. The blocks are
+# the datasets eigenbasis/particle/dressed/ of the propagator program (measurements: dressedSources: true):
+#     Fd[k, tau] = V^+ G((s_k + tau) mod Nt, s_k) d_s V   (n_src, Nt, m, m)   dressed/invM[t,<s>]
+#     Bd[k, tau] = V^+ d_s G(s_k, (s_k + tau) mod Nt) V   (n_src, Nt, m, m)   dressed/invM[<s>,t]
+#     D[k]       = V^+ d_s V                              (n_src, m, m)       dressed/d[<s>]  (contact term at tau = 0)
+
+
+def dressed_blocks_from_G(G, V, sources, phi):
+    """(Fd, Bd, D) of one configuration from the full M^-1 (as blocks_from_G) and its field phi (Nt, Nx)"""
+    Nt = G.shape[0]
+    Vh = np.conj(V).T
+    d = phi - phi.mean(axis=1, keepdims=True)
+    Fd = np.array([[Vh @ G[(s + t) % Nt, :, s, :] @ (d[s][:, None] * V) for t in range(Nt)] for s in sources])
+    Bd = np.array([[(Vh * d[s][None, :]) @ G[s, :, (s + t) % Nt, :] @ V for t in range(Nt)] for s in sources])
+    return Fd, Bd, np.array([(Vh * d[s][None, :]) @ V for s in sources])
+
+
+def correlator_dressed(plan, F, B, E, Fd, Bd, D, sources, delta, average=True, chunk=2048):
+    """K[i, j, k, tau] = d/da <O_i(s_k + tau) O_j^+(s_k; a)> at a = 0, conventions and shapes of correlator()"""
+    n_src, Nt = F.shape[:2]
+    if not all(np.isfinite(x).all() for x in (F, B, E, Fd, Bd, D)):
+        raise ValueError("non-finite propagator blocks")
+    Z = _stack(F, B, E, sources)
+    u = 1j / delta
+    Bu = -u * Bd
+    Bu[:, 0] = -u * (Bd[:, 0] - D)                              # tau = 0: V^+ d (G(s, s) - 1) V, as in _stack
+    Es = np.broadcast_to(u * (Fd[:, 0] - Bd[:, 0])[:, None], F.shape)   # the same for E(s) and E(s) - 1
+    zero = np.zeros_like(F)
+    Zu = np.stack([u * Fd, Bu, zero, zero, Es, Es])
+    Zu = np.ascontiguousarray(np.moveaxis(Zu, (1, 2), (3, 4)))
+    out = np.zeros((plan.n_i * plan.n_j, n_src, Nt), complex)
+    for ks, (coef, idx, up, down) in plan.groups.items():
+        for lo in range(0, len(coef), chunk):
+            sl = slice(lo, lo + chunk)
+            M, X = ([_gather3(z, blk, sl) for blk in (up, down)] for z in (Z, Zu))
+            det = [1.0 if m is None else batched_det(m) for m in M]
+            val = 0.0
+            for a, b in ((0, 1), (1, 0)):
+                if M[a] is not None:
+                    val = val + _det_derivative(M[a], X[a]) * det[b]
+            np.add.at(out, idx[sl], coef[sl, None, None] * val)
+    out = out.reshape(plan.n_i, plan.n_j, n_src, Nt)
+    wrapped = (np.asarray(sources)[:, None] + np.arange(Nt)[None, :]) >= Nt
+    out = np.where(wrapped[None, None] & (plan.parity[:, None, None, None] == 1), -out, out)
+    return out.mean(axis=2) if average else out
+
+
+def one_point_dressed(ops, E, Fd, Bd, sources, delta):
+    """d/da <O_j^+(s_k; a)> at a = 0, shape (n, n_src): a times it joins <O_j^+> in the vacuum subtraction"""
+    Es, m = E[np.asarray(sources)], E.shape[-1]
+    Z = np.stack([Es, Es - np.eye(m)])
+    X = (1j / delta) * (Fd[:, 0] - Bd[:, 0])
+    out = np.zeros((len(ops), len(Es)), complex)
+    for j, op in enumerate(ops):
+        for c, f in op.terms:
+            r = _term_pair(f, ())
+            if r is None:
+                continue
+            _, sign, blocks = r
+            M = [np.moveaxis(Z[types - 2, :, a, b], 2, 0) for types, a, b in blocks]
+            Mu = [X[:, a, b] for _, a, b in blocks]
+            for i in (0, 1):
+                if len(blocks[i][0]):
+                    out[j] += c * sign * _det_derivative(M[i], Mu[i]) * batched_det(M[1 - i])
+    return out
+
+
 # --- three-point functions with a one-body insertion ----------------------------------------------------------------
 # C3[i, x, j, T, tau] = 1/n_src sum_s <O_i(s + T) X_x(s + tau) O_j^+(s)>, 0 < tau < T, for bosonic operators O (given
 # as for Plan) and one-body insertions X = sum_sigma sum_ab x_ab c^+_{a sigma} c_{b sigma} + const on the window.

@@ -1,5 +1,6 @@
 #include "../test.hpp"
 #include <filesystem>
+#include <memory>
 
 // NSL::Measure::Hubbard::FermionPropagator::compute (src/NSL/Measurements/Hubbard/fermionPropagator.tpp) returns
 // in memory the spatial propagators that measure() writes to the h5 file: the same values, for both species, on a
@@ -193,6 +194,106 @@ TEST_CASE("FermionPropagator: host storage gives the same propagators", "[Measur
     bad["propagator storage"] = std::string("disk");
     REQUIRE_THROWS(Propagator(lattice, bad, h5));
     std::filesystem::remove(file);
+}
+
+// params["dressed sources"] = true adds, for the particles, the propagators whose source vectors carry the field of
+// their time slice, d_s(x) = phi(s, x) - mean_x phi(s, x): V^+ invM[t, s] d_s V, V^+ d_s invM[s, t] V and V^+ d_s V, with
+// the spatial propagators of compute() and the stored eigenvectors V. The other components do not change (bitwise),
+// also when the dressed ones are added later to a file measured without them; the holes and the free theory have none.
+TEST_CASE("FermionPropagator: dressed source vectors in the eigenbasis", "[Measurements,propagator]") {
+    const NSL::size_t Nt = 8, Nx = 6, Nsrc = 3;            // source times 0, 3, 6
+    NSL::Lattice::Ring<Type> lattice(Nx);
+    NSL::Parameter params;
+    params["name"] = std::string("ring");
+    params["beta"] = 2.;
+    params["Nt"] = Nt;
+    params["Nx"] = Nx;
+    params["mu"] = 0.;
+    params["device"] = NSL::Device("CPU");
+    params["overwrite"] = false;
+    params["Number Time Sources"] = Nsrc;                  // the default window: HOMO-1, HOMO, LUMO with partners
+
+    NSL::Tensor<Type> phi(Nt, Nx);
+    phi.randn();
+    phi.imag() = 0;
+    phi *= 0.8;
+
+    using Propagator = NSL::Measure::Hubbard::FermionPropagator<
+        Type, decltype(lattice), NSL::FermionMatrix::HubbardExp<Type, decltype(lattice)>>;
+    auto measure = [&](const std::string & file, const std::vector<bool> & runs){
+        std::filesystem::remove(file);
+        auto h5 = std::make_unique<NSL::H5IO>(file, NSL::File::Truncate);
+        NSL::Tensor<Type> field(phi, true);
+        h5->write(field, "ring/markovChain/0/phi");
+        for (const bool dressed: runs) {
+            NSL::Parameter p = params;
+            p["dressed sources"] = dressed;
+            Propagator invM(lattice, p, *h5);
+            invM.hfm_.stabilityMethod = "QR";
+            invM.measureEigenbasis(0);
+        }
+        return h5;
+    };
+    const std::string fileA = "test_fermionPropagator_dressed_a.h5", fileB = "test_fermionPropagator_dressed_b.h5",
+        fileC = "test_fermionPropagator_dressed_c.h5";
+    auto plain = measure(fileA, {false}), both = measure(fileB, {true}), later = measure(fileC, {false, true});
+
+    const std::string base = "ring/markovChain/0/propagator/eigenbasis/";
+    auto read = [&](NSL::H5IO & h5, const std::string & node){
+        NSL::Tensor<Type> x;
+        h5.read(x, node);
+        return static_cast<torch::Tensor>(x).clone();
+    };
+    const torch::Tensor V = read(*both, "ring/Meta/propagator/eigenbasis/eigenvectors");
+    const torch::Tensor Vh = V.conj().transpose(0, 1);
+    REQUIRE(V.size(0) == int64_t(Nx));
+
+    Propagator spatial(lattice, params, *plain);
+    spatial.hfm_.stabilityMethod = "QR";
+    const std::vector<NSL::size_t> sources = Propagator::sourceTimes(Nt, Nsrc);
+    const auto G = spatial.compute(phi, NSL::Hubbard::Particle, sources);
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        const NSL::size_t s = sources[i];
+        INFO("source time " << s);
+        torch::Tensor d = static_cast<torch::Tensor>(phi).select(0, int64_t(s)).clone();
+        d = d - d.mean();
+        const torch::Tensor D = torch::diag(d);
+        const torch::Tensor column = torch::matmul(torch::matmul(Vh, torch::matmul(static_cast<torch::Tensor>(G.column[i]), D)), V);
+        const torch::Tensor row = torch::matmul(torch::matmul(Vh, torch::matmul(D, static_cast<torch::Tensor>(G.row[i]))), V);
+        const torch::Tensor source = torch::matmul(torch::matmul(Vh, D), V);
+        for (NSL::H5IO * h5: {both.get(), later.get()}) {
+            const std::string node = base + "particle/dressed/";
+            CHECK((read(*h5, node + fmt::format("invM[t,{}]", s)) - column).abs().max().item<double>() < 1e-12);
+            CHECK((read(*h5, node + fmt::format("invM[{},t]", s)) - row).abs().max().item<double>() < 1e-12);
+            CHECK((read(*h5, node + fmt::format("d[{}]", s)) - source).abs().max().item<double>() < 1e-13);
+        }
+        CHECK(column.abs().max().item<double>() > 1e-2);
+    }
+
+    // the other components are the same with and without the option
+    std::vector<std::string> components = {"invM[t,t]", "diag(invM[t,t])", "Q"};
+    for (const NSL::size_t s: sources) { components.push_back(fmt::format("invM[t,{}]", s)); components.push_back(fmt::format("invM[{},t]", s)); }
+    for (const std::string species: {"particle/", "hole/"}) {
+        for (const std::string & c: components) {
+            INFO(species << c);
+            if (c == "Q") {
+                std::vector<std::complex<double>> q(3);
+                std::size_t k = 0;
+                for (NSL::H5IO * h5: {plain.get(), both.get(), later.get()}) { h5->getFile().getDataSet(base + species + c).read(q[k++]); }
+                CHECK(q[0] == q[1]); CHECK(q[0] == q[2]);
+                continue;
+            }
+            const torch::Tensor a = read(*plain, base + species + c);
+            CHECK(torch::equal(a, read(*both, base + species + c)));
+            CHECK(torch::equal(a, read(*later, base + species + c)));
+        }
+    }
+    CHECK_FALSE(plain->exist(base + "particle/dressed"));
+    for (NSL::H5IO * h5: {both.get(), later.get()}) {
+        CHECK_FALSE(h5->exist(base + "hole/dressed"));
+        CHECK_FALSE(h5->exist("ring/NonInteracting/propagator/eigenbasis/particle/dressed"));
+    }
+    for (const std::string & f: {fileA, fileB, fileC}) { std::filesystem::remove(f); }
 }
 
 // A component whose write was interrupted (no attributes, or 'shape' without the last attribute 'type', and wrong

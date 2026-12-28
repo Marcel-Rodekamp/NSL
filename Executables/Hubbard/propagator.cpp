@@ -33,6 +33,12 @@
  *      fermiWindow: {below: 1, above: 0}
  *                                 eigenbasis: the levels HOMO-below .. LUMO+above (defaults)
  *      eigenvalueIndices: [...]   eigenbasis: explicit energy indices instead of the window
+ *      dressedSources: true       eigenbasis, charge basis only, default false: also the propagators whose source
+ *                                 vectors carry the field of their time slice, v_j(x) d_s(x) with
+ *                                 d_s(x) = phi(s, x) - mean_x phi(s, x). They give the correlators of operators
+ *                                 whose electrons and holes see the potential at their own site
+ *                                 (PPP/python/ppp_reduce_wick.py --dressed). An ensemble measured without them
+ *                                 gets them added by a run on the same file (the other components are kept).
  *    stability: ...               propagators are always measured with QR (see below)
  *
  *  --config N starts at configuration N (earlier configurations are not measured),
@@ -44,6 +50,8 @@
  *    <name>/<base>/propagator/eigenbasis/<species>/invM[t,<s>]   ...,  Q
  *    <name>/<base>/propagator/eigenbasis/<species>/diag(invM[t,t])   site basis, (Nt, Nx); charge basis
  *                                                  only: the densities of the bridge-link weight
+ *    <name>/<base>/propagator/eigenbasis/particle/dressed/invM[t,<s>]   invM[<s>,t]   d[<s>]   dressedSources:
+ *                                                  <v_i|invM(t,s) d_s|v_j>, <v_i|d_s invM(s,t)|v_j>, <v_i|d_s|v_j>
  *    <name>/Meta/propagator/basis                  "charge" or "spin"
  *    <name>/Meta/propagator/momentum/wallSources   the sources kSink, kSrc refer to
  *    <name>/Meta/propagator/momentum/momenta       the labels, if given
@@ -291,6 +299,17 @@ int propagator(NSL::Parameter & params){
         }
     } else if (eigenvalueIndices || fermiWindowGiven) {
         NSL::Logger::warn("measurements: eigenvalueIndices/fermiWindow are ignored because type does not include eigenbasis");
+    }
+
+    // the source vectors that carry the field of their time slice
+    if (present(meas["dressedSources"]) && meas["dressedSources"].as<bool>()) {
+        if (basis != "charge") {
+            throw std::runtime_error("measurements: dressedSources needs basis: charge (the field couples to the charge there)");
+        }
+        if (!blocks.contains("eigenbasis")) {
+            throw std::runtime_error("measurements: dressedSources needs type: eigenbasis");
+        }
+        params["dressed sources"] = true;
     }
 
     params["Number Time Sources"] = meas["Number Time Sources"] ? meas["Number Time Sources"].as<NSL::size_t>() : NSL::size_t(1);

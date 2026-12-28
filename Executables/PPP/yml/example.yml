@@ -95,6 +95,8 @@ measurements:                   # Executables/Hubbard/propagator
   fermiWindow: {below: 1, above: 0}   # eigenbasis: hopping eigenvectors HOMO-1 .. LUMO (defaults shown)
   # eigenvalueIndices: [0, 1, 2, 3, 4, 5]   # eigenbasis instead: explicit positions in ascending
                                             # single-particle energy eps = -(lambda + mu); all Nx = every eigenvector
+  # dressedSources: true        # eigenbasis: also with source vectors times the field of their time slice, for
+                                # operators that see the potential (ppp_reduce_wick.py --dressed) [false]
   # Momentum projection (type momentum): wall sources, blocks x bands x Nx entries [re, im]; each is
   # measured together with its complex conjugate. Here k = 0 and k = pi on the benzene ring.
   # wallSources:

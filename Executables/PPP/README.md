@@ -149,11 +149,28 @@ python python/ppp_geometry.py perylene --bridge --mode-flips 4 ...  # multi-slic
   (four-field correlators: z² up to 2.5–3 against exact), so fit windows reaching past it are marked
   (`--tails warn`) or ended there (`--tails clip`).
 
+  **Source operators that see the field.** With `measurements: dressedSources: true` the eigenbasis measurement also
+  writes, for the particles, the propagators whose source vectors are multiplied site by site by
+  `d_s(x) = φ(s,x) - mean_x φ(s,x)`, the field of their own time slice s (`dressed/invM[t,<s>]`, `dressed/invM[<s>,t]`,
+  `dressed/d[<s>]`). `ppp_reduce_wick.py --dressed` turns them into `K`, the derivative of the correlator with respect
+  to the strength a of the dressing
+
+  ```text
+  electron:  c^+_b -> sum_x v_b(x) (1 + i a d_s(x)/δ) c^+_x        hole:  c_a -> sum_x v_a(x)^* (1 - i a d_s(x)/δ) c_x
+  ```
+
+  (first order in a, sink operators unchanged), so that `<O_i(τ) O_j^+(0; a)> = C + a K` for any a. `-iφ/δ` stands for
+  the electrostatic potential, so the carriers of the source operator react to the potential at their own site. The
+  energies are the same as with plain sources; the contamination by excited states is smaller for a good choice of a
+  (about 0.11/κ on 10- and 12-site tori). `ppp_analysis.wick_bins(..., real=False, dressing=a)` gives the bins of
+  `C + a K`; the matrix is not Hermitian. An ensemble measured before gets the dressed propagators from another run of
+  `propagator` on the same file; the existing components are kept.
+
   Values are full correlators, operator-ordered at `τ = 0`, with the antiperiodic sign applied to odd operators whose
   sink wraps around `β`. Unlike stage 2 there is no restriction to `mu = 0`; only the charge-conjugation map needs a
   bipartite lattice at `mu = 0`. `python/test_ppp_wickn.py` checks every formula against exact Fock-space traces
-  (1 to 5 fields, wrapped sinks, complex windows and fields), the spin-tensor property of the builders, agreement with
-  `ppp_wick`, and charge conjugation.
+  (1 to 5 fields, wrapped sinks, complex windows and fields, dressed sources), the spin-tensor property of the builders,
+  agreement with `ppp_wick`, and charge conjugation.
 
 The meta data of an ensemble contains the interaction (`<name>/Meta/PPP/{form,V,...}`).
 

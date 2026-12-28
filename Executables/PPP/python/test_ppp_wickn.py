@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Checks ppp_wickn.py against exact Fock-space traces for fixed auxiliary fields.
 
-    python test_ppp_wickn.py            # prints the deviations, exit code 1 on failure
+    python test_ppp_wickn.py [SECTIONS]    # prints the deviations, exit code 1 on failure
+                                           # SECTIONS, e.g. "a" or "bcd": only these of the list below (default: all)
 
 For a fixed field the transfer matrices of NSL's HubbardExp fermion matrix (ppp_ed.fermion_matrix) are exponentials
 of fermion bilinears, so every correlator of a small lattice (4 sites, both spins, 256 states) can be computed exactly in
@@ -17,6 +18,8 @@ ppp_wickn evaluated on window-projected blocks of G = M^-1. Checked:
   e. the disconnected part: factorised correlator = source estimate from one_point; disconnected_shift
   f. three-point functions <O_i(s + T) X(s + tau) O_j^+(s)> (one-body X plus a constant, every 0 < tau < T, wrapped
      sinks, sinks and sources of different operator lists, sources on every and on every second slice)
+  g. source operators whose carriers see the field of their time slice (correlator_dressed, one_point_dressed): every
+     operator of a., every source time and tau, against the exact traces with the dressed operator of each time slice
 """
 
 import os
@@ -84,6 +87,29 @@ class Fock:
                 mat = mat @ f
             out = out + mat
         return out
+
+    def op_dressed(self, operator, V, d, delta):
+        """Fock matrix of d/da Operator(a) at a = 0: one field at a time is multiplied, site by site, by i d(x) / delta
+        (creators) or -i d(x) / delta (annihilators), the others stay as they are"""
+        n = self.n
+        out = np.zeros_like(self.I)
+        for coef, fields in operator.terms:
+            for k in range(len(fields)):
+                mat = coef * self.I
+                for j, (dag, s, a) in enumerate(fields):
+                    w = (1j if dag else -1j) * d / delta if j == k else np.ones(n)
+                    if dag:
+                        mat = mat @ sum(V[x, a] * w[x] * self.cd[x + n * s] for x in range(n))
+                    else:
+                        mat = mat @ sum(np.conj(V[x, a]) * w[x] * self.c[x + n * s] for x in range(n))
+                out = out + mat
+        return out
+
+    def commutator(self, Y, d, delta):
+        """(i / delta) [sum_x d(x) (n_x,up + n_x,down), Y]: the same as op_dressed for the Fock matrix Y of an operator,
+        because [n_x, c^+_x] = c^+_x and [n_x, c_x] = -c_x (n_x is diagonal in the occupation basis)"""
+        q = sum(d[x % self.n] * np.real(np.diagonal(self.cd[x] @ self.c[x])) for x in range(2 * self.n))
+        return (1j / delta) * (q[:, None] - q[None, :]) * Y
 
     def corr(self, X, Y, s, tau):
         """physical <X(s + tau) Y(s)> (cyclic trace; sink wraps for s + tau >= Nt)"""
@@ -182,10 +208,7 @@ def random_window(n, m, rng):
     return Q[:, :m]
 
 
-def main():
-    results = {}
-    rng = np.random.default_rng(7)
-
+def check_a(results, rng):
     # a. exact traces: complex fields, complex windows, chain and ring, all sources and tau
     for kind, n, Nt, m in (("chain", 4, 6, 3), ("triangle", 4, 5, 4)):
         phi = rng.normal(0.0, 0.7, (Nt, n)) + 1j * rng.normal(0.0, 0.2, (Nt, n))
@@ -202,6 +225,8 @@ def main():
         ref = np.array([[fk.expect(fk.op(o.dagger(), V)) for o in ops], [fk.expect(fk.op(o, V)) for o in ops]])
         results[f"a {kind}{n} one-point functions"] = rel(ex, ref)
 
+
+def check_b(results, rng):
     # b. spin tensors of the builders, and no mixing of different (S, M)
     n, m = 4, 4
     fk = Fock(lattice("chain", n), rng.normal(0.0, 0.7, (5, n)), 0.35)
@@ -236,6 +261,8 @@ def main():
     off = np.abs(C[[0, 0, 1, 1, 2, 2], [1, 2, 0, 2, 0, 1]]).max() / np.abs(C).max()
     results["b TT with S = 0, 2, 1 (M = 0) do not mix per configuration"] = float(off)
 
+
+def check_c(results, rng):
     # c. regression against ppp_wick (window = all sites, real orbitals)
     n, Nt = 4, 6
     fk = Fock(lattice("chain", n), rng.normal(0.0, 0.7, (Nt, n)), 0.35)
@@ -273,6 +300,8 @@ def main():
     results["c ppp_wick pp"] = dev_p
     results["c ppp_wick hh"] = dev_h
 
+
+def check_d(results, rng):
     # d. charge conjugation on a bipartite chain: <C(X) C(Y)>[phi] = <X Y>[-phi]; C(C(O)) = +-O
     n, Nt = 4, 6
     K = lattice("chain", n)
@@ -301,6 +330,8 @@ def main():
     results["d <C(X) C(Y)>[phi] = <X Y>[-phi]"] = dev_c
     results["d C(C(O)) = (-1)^(number of fields) O"] = dev_cc
 
+
+def check_e(results, rng):
     # e. the disconnected part: with no propagation between different times (F, B = 0 at tau >= 1) the correlator of
     # neutral operators is its fully disconnected part, 1/n_src sum_s <O_i(s + tau)><O_j^+(s)> from one_point; the
     # shift to the all-slice estimate vanishes when every slice is a source
@@ -323,6 +354,8 @@ def main():
     results["e disconnected_shift = 0 when every slice is a source"] = \
         float(np.max(np.abs(wn.disconnected_shift(a, b, list(range(Nt))))) / np.max(np.abs(D_all)))
 
+
+def check_f(results, rng):
     # f. three-point functions <O_i(s + T) X(s + tau) O_j^+(s)> with one-body insertions X (complex, plus a constant),
     # all 0 < tau < T, sink times that wrap; sinks and sources of different operator lists (singlet excitons and 1TT,
     # triplet excitons, pp pairs); sources on every slice and on every second slice
@@ -373,6 +406,44 @@ def main():
         except ValueError:
             results[f"f {kind}{n} sink off the source slices is refused"] = 0.0 if len(src) < Nt else 1.0
 
+
+def check_g(results, rng):
+    # g. dressed source operators: the exact traces with the operator dressed by the field of the source slice
+    for kind, n, Nt, m in (("chain", 4, 6, 3), ("triangle", 4, 5, 4)):
+        phi, delta = rng.normal(0.0, 0.7, (Nt, n)) + 1j * rng.normal(0.0, 0.2, (Nt, n)), 0.35
+        fk = Fock(lattice(kind, n), phi, delta)
+        V = random_window(n, m, rng)
+        d = phi - phi.mean(axis=1, keepdims=True)
+        src = list(range(Nt))
+        F, B, E = wn.blocks_from_G(fk.G, V, src)
+        Fd, Bd, D = wn.dressed_blocks_from_G(fk.G, V, src, phi)
+        for name, ops in operator_sets(m).items():
+            K = wn.correlator_dressed(wn.Plan(ops, ops), F, B, E, Fd, Bd, D, src, delta, average=False)
+            ref = np.zeros_like(K)
+            Xs = [fk.op(o.dagger(), V) for o in ops]
+            for j, o in enumerate(ops):
+                Y0 = fk.op(o, V)
+                for k, s in enumerate(src):
+                    Y = fk.commutator(Y0, d[s], delta)
+                    for i, X in enumerate(Xs):
+                        for tau in range(Nt):
+                            ref[i, j, k, tau] = fk.corr(X, Y, s, tau)
+            results[f"g {kind}{n} dressed sources: {name}"] = rel(K, ref)
+        o = operator_sets(m)["3-field trion X+ (S=1/2)"][0]
+        results[f"g {kind}{n} dressed operator = commutator with the density"] = \
+            rel(fk.commutator(fk.op(o, V), d[1], delta), fk.op_dressed(o, V, d[1], delta))
+        ops = operator_sets(m)["2-field exciton singlet"] + operator_sets(m)["4-field 1TT"]
+        some = src[1::2]
+        ref = np.array([[fk.corr(fk.I, fk.commutator(fk.op(o, V), d[s], delta), s, 0) for s in some] for o in ops])
+        results[f"g {kind}{n} dressed one-point functions"] = \
+            rel(wn.one_point_dressed(ops, E, Fd[some], Bd[some], some, delta), ref)
+
+
+def main(argv=None):
+    sections = "".join(sys.argv[1:] if argv is None else argv) or "abcdefg"
+    results, rng = {}, np.random.default_rng(7)
+    for x in sections:
+        globals()[f"check_{x}"](results, rng)
     width = max(len(k) for k in results)
     bad = 0
     for k, v in results.items():
