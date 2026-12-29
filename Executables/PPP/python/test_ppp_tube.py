@@ -18,10 +18,13 @@ Checked:
      definite explicit V; (7,5) has no valid 12- or 14-site torus (e.g. T' = 3 a1 + 3 a2 is rejected)
   f. the written yml parses with PyYAML (nions, positions, adjacency, the new keys); the hopping matrix and V rebuilt
      from it as NSL does agree with ppp_tube's; the symmetry file holds the permutations and Bloch vectors
+  g. --potential: the matrix in the yml is V(r) of the json file at the minimum-image distances, on the 1-cell (7,5) torus
+     and on a twisted one; an Ohno potential close to a softened Coulomb term; wrong entries and --U next to it are rejected
 """
 
 import contextlib
 import io
+import json
 import math
 import os
 import sys
@@ -197,6 +200,48 @@ def run(results):
             V2.shape[0], y2["PPP"]["form"] == "explicit" and V2.shape == (14, 14) and "periodic" not in y2["PPP"]
             and np.allclose(np.diag(V2), y2["system"]["U"], atol=0, rtol=1e-15)
             and not os.path.exists(os.path.join(tmp, "tube_T_symmetry.h5")))
+
+        # g. V(r) from a json file
+        pot = os.path.join(tmp, "V01.json")
+        json.dump(dict(onsite=2.5, coulomb=[[1.8, 6.4]], gaussians=[[0.7, 8.0], [0.1, 16.0]], comment="test"), open(pot, "w"))
+        formula = lambda r: (2.5 * (r == 0) + 1.8 / np.sqrt(r ** 2 + 6.4 ** 2) + 0.7 * np.exp(-r ** 2 / 128)   # noqa: E731
+                             + 0.1 * np.exp(-r ** 2 / 512))
+        for tag, argv, tube in (("(7,5), 1 cell", ["7", "5"], pt.Tube(7, 5)),
+                                ("(6,5) torus (1,2)", ["6", "5", "--torus", "1", "2"], pt.Tube(6, 5, torus=(1, 2)))):
+            out3 = os.path.join(tmp, "tube_V.yml")
+            with contextlib.redirect_stderr(io.StringIO()):
+                pt.main(argv + ["--potential", pot, "-o", out3])
+            y3 = yaml.load(open(out3), getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+            V3 = np.array(y3["PPP"]["V"])
+            if tube.twisted:
+                r = tube.image_distances()
+            else:                                           # independent of ppp_tube's distances
+                d = np.array(y3["system"]["positions"])[:, None] - np.array(y3["system"]["positions"])[None]
+                d[..., 2] -= tube.L / tube.acc * np.round(d[..., 2] * tube.acc / tube.L)
+                r = tube.acc * np.sqrt((d ** 2).sum(-1))
+            dev = float(np.abs(V3 * KAPPA - formula(r)).max())
+            results[f"g {tag}: V in the yml = V(r) of the file"] = (
+                dev, dev < 1e-8 and y3["PPP"]["form"] == "explicit" and "periodic" not in y3["PPP"]
+                and np.array_equal(V3, V3.T) and np.all(np.diag(V3) == y3["system"]["U"])
+                and y3["fileIO"]["h5file"].startswith(tube.label() + "_V01_b24"))
+            with h5py.File(os.path.join(tmp, "tube_V_symmetry.h5")) as f:
+                P = f["translation_a1"][()]
+                results[f"g {tag}: V commutes with the translations, symmetry file"] = (
+                    float(np.abs(V3[np.ix_(P, P)] - V3).max()),
+                    np.abs(V3[np.ix_(P, P)] - V3).max() < 1e-12 and f.attrs["form"] == "potential"
+                    and abs(f.attrs["U"] - formula(np.zeros(1))[0]) < 1e-12)
+        eps, soft = 2.0, pt.E2 / (U_EV * 2.0)               # Ohno: V(r) = (e^2/eps)/sqrt(r^2 + (e^2/(U eps))^2)
+        json.dump(dict(coulomb=[[pt.E2 / eps, soft]]), open(pot, "w"))
+        dev = float(np.abs(pt.Tube(7, 5).interaction(0, 0, KAPPA, potential=pt.read_potential(pot)[0]) - Vt).max())
+        results["g Ohno written as a softened Coulomb term = form ohno"] = (dev, dev < 1e-12)
+        rejected = 0
+        for bad, extra in ((dict(onsite=1, gauss=[[1, 1]]), []), (dict(onsite=9), ["--U", "6"])):
+            json.dump(bad, open(pot, "w"))
+            try:
+                pt.main(["6", "5", "--torus", "1", "2", "--potential", pot, "-o", out3] + extra)
+            except SystemExit as e:
+                rejected += isinstance(e.code, str)
+        results["g unknown entry, and --U next to --potential, rejected"] = (rejected, rejected == 2)
 
 
 def main():

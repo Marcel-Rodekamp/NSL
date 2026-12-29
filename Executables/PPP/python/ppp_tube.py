@@ -4,6 +4,7 @@
     python ppp_tube.py 7 5 --dielectric 2 --beta 24 --Nt 96 -o tube_7-5.yml   # 1 translational cell, 436 sites
     python ppp_tube.py 7 5 --cells 3 ... -o tube_7-5_c3.yml                    # 3 cells, 1308 sites
     python ppp_tube.py 7 5 --torus 3 1 -o tube_7-5_T3_1.yml                    # 16-site twisted torus (for ED)
+    python ppp_tube.py 7 5 --cells 2 --potential V.json ... -o tube.yml        # any V(r) instead of the Ohno form
 
 Geometry: ideal rolled graphene (no curvature relaxation), bond length a_CC (--acc, 1.42 Angstrom), lattice constant
 a = sqrt(3) a_CC, a1 = a (sqrt3/2, 1/2), a2 = a (sqrt3/2, -1/2), sites A at 0 and B at (a1 + a2)/3. Chiral vector
@@ -21,6 +22,11 @@ distance-based forms (ohno, mataga-nishimoto) stay valid.
 Its periodic copies are screw images (rotation about the axis plus an axial shift), so V is computed here (the distance
 to the nearest periodic image, 3D chord distances) and written with `form: explicit`.
 
+--potential FILE: V(r) = u0 [r = 0] + sum_j c_j / sqrt(r^2 + a_j^2) + sum_k g_k exp(-r^2 / 2 s_k^2) in eV, r in Angstrom, from a
+json file {"onsite": u0, "coulomb": [[c, a], ...], "gaussians": [[g, s], ...]} instead of --form, --U and --dielectric. V is
+computed here at the same distances and written with `form: explicit` (Nx^2 numbers: 15 MB for 872 sites). With strengths
+>= 0 every term has a positive Fourier transform; the minimum image can still spoil that, so V is checked as always.
+
 Bonds: the 3 nearest neighbours of the unrolled sheet modulo the torus (integer lattice-index arithmetic, no distance
 search); every site must have 3 distinct neighbours, so tori whose lattice contains a neighbour difference are rejected
 (e.g. one cell of an armchair tube, |T| = a: use --cells 2 or more). Uniform hopping 1. Energies are in units of kappa
@@ -37,6 +43,7 @@ and of both translations to 1e-10; V is positive definite.
 """
 
 import argparse
+import json
 import math
 import os
 import sys
@@ -82,6 +89,24 @@ def offdiagonal(r_lu, U, hopping_energy, length_unit, dielectric, form, e2=E2):
     if form == "onsite":
         return np.zeros_like(x)
     raise ValueError(f"unknown form {form!r} (expected one of {', '.join(FORMS)})")
+
+
+def read_potential(path):
+    """(V, text): V(r) in eV for r in Angstrom and its formula, from the json file of --potential"""
+    with open(path) as f:
+        d = json.load(f)
+    unknown = set(d) - {"onsite", "coulomb", "gaussians", "comment"}
+    if unknown:
+        raise SystemExit(f"{path}: unknown entries {sorted(unknown)} (onsite, coulomb, gaussians, comment)")
+    u0, coulomb, gauss = float(d.get("onsite", 0)), d.get("coulomb", []), d.get("gaussians", [])
+
+    def V(r):
+        r2 = np.asarray(r, float) ** 2
+        return (u0 * (r2 < 1e-12) + sum(c / np.sqrt(r2 + a * a) for c, a in coulomb)
+                + sum(g * np.exp(-r2 / (2 * s * s)) for g, s in gauss))
+    text = " + ".join([f"{u0:.10g} [r = 0]"] + [f"{c:.10g}/sqrt(r^2 + {a:.10g}^2)" for c, a in coulomb]
+                      + [f"{g:.10g} exp(-r^2/(2 {s:.10g}^2))" for g, s in gauss])
+    return V, text
 
 
 def nsl_interaction(pos_lu, periodic_lu, U, hopping_energy, length_unit, dielectric, form):
@@ -284,9 +309,12 @@ class Tube:
         r = np.sqrt(r2)
         return 0.5 * (r + r.T)
 
-    def interaction(self, U_eV, dielectric, hopping_energy, form="ohno"):
+    def interaction(self, U_eV, dielectric, hopping_energy, form="ohno", potential=None):
         """V in units of kappa with V_xx = U: as NSL builds it from the yml (default torus), or the explicit matrix
-        written for a twisted torus"""
+        written for a twisted torus or a potential V(r) of read_potential"""
+        if potential is not None:
+            V = potential(self.image_distances()) / hopping_energy
+            return 0.5 * (V + V.T)
         U = U_eV / hopping_energy
         if not self.twisted:
             return nsl_interaction(self.positions / self.acc, [np.array(v) / self.acc for v in self.periodic],
@@ -451,7 +479,11 @@ def _level(name, shift):
 def yml_text(tube, args, V, info):
     U = args.U / args.hopping_energy
     acc, Nx = tube.acc, tube.Nx
-    h5 = args.h5file or f"{tube.label()}_{args.form}_eps{args.dielectric:g}_b{args.beta:g}_Nt{args.Nt}.h5"
+    explicit = tube.twisted or args.potential
+    tag = (os.path.splitext(os.path.basename(args.potential))[0] if args.potential
+           else f"{args.form}_eps{args.dielectric:g}")
+    source = f"potential {tag}" if args.potential else f"{args.form}, U = {args.U:g} eV, eps = {args.dielectric:g}"
+    h5 = args.h5file or f"{tube.label()}_{tag}_b{args.beta:g}_Nt{args.Nt}.h5"
     gb = (2 * args.time_sources + 1) * 2 * args.Nt * Nx * Nx * 16 / 1e9
     lines = [
         f"# {tube.description()}: {Nx} sites, {len(tube.bonds)} bonds, "
@@ -464,10 +496,11 @@ def yml_text(tube, args, V, info):
         f"one added carrier: density 1/L = {10 / tube.L:.4f} per nm",
         f"# free-electron gap (zone folding): {info['gap_torus']:.4f} kappa on this torus, "
         f"{info['gap_infinite']:.4f} kappa for the infinite tube",
-        f"# smallest eigenvalue of V ({args.form}, U = {args.U:g} eV, eps = {args.dielectric:g}): "
-        f"{info['vmin']:.4f} kappa; U/kappa = {U:.6g}",
+        f"# smallest eigenvalue of V ({source}): {info['vmin']:.4f} kappa; U/kappa = {U:.6g}",
         f"# energies in units of kappa = {args.hopping_energy:g} eV; hopping is never called t",
     ]
+    if args.potential:
+        lines.append(f"# V(r) = {info['formula']} eV, r in Angstrom; V(0) = {args.U:.10g} eV")
     if info.get("symmetry"):
         lines.append(f"# symmetry file: {os.path.basename(info['symmetry'])} (translations a1, a2, C2', Bloch states)")
     lines.append("# generated by: python ppp_tube.py " + " ".join(info["argv"]))
@@ -492,12 +525,14 @@ def yml_text(tube, args, V, info):
         "PPP:",
     ]
     col = lambda text, comment: text.ljust(24) + "# " + comment   # noqa: E731
-    if tube.twisted:
+    if explicit:
         lines += [
-            col("  form: explicit", f"V below: {args.form} at the distance to the nearest screw image (3D chord)"),
+            col("  form: explicit", f"V below: {source} at the distance to the nearest "
+                                    f"{'screw' if tube.twisted else 'periodic'} image (3D chord)"),
             col(f"  hopping energy: {args.hopping_energy:g}", "eV"),
             col(f"  length unit: {acc:g}", "Angstrom (a_CC); not used by form explicit"),
-            col(f"  dielectric: {args.dielectric:g}", "already included in V"),
+            col(f"  dielectric: {1 if args.potential else args.dielectric:g}",
+                "not used by form explicit" if args.potential else "already included in V"),
             col("  V:", "units of kappa"),
         ]
         lines += ["  - [" + ", ".join(f"{v:.17g}" for v in row) + "]" for row in V]
@@ -589,7 +624,9 @@ def write_symmetry(path, tube, bl, args, info, vectors=True):
         a["acc"], a["R"], a["L"], a["twist"] = tube.acc, tube.R, tube.L, tube.twist
         a["dR"], a["N"], a["Nx"] = tube.dR, tube.N, tube.Nx
         a["hopping energy"], a["U"], a["U_kappa"] = args.hopping_energy, args.U, args.U / args.hopping_energy
-        a["dielectric"], a["form"] = args.dielectric, args.form
+        a["dielectric"], a["form"] = args.dielectric, args.form      # with --potential: nan, "potential"
+        if args.potential:
+            a["potential"] = info["formula"] + " eV, r in Angstrom"
         a["gap_torus"], a["gap_infinite"], a["vmin_kappa"] = info["gap_torus"], info["gap_infinite"], info["vmin"]
         a["units"] = "lengths in a_CC (acc, R, L in Angstrom), energies in kappa = hopping energy, U in eV"
         a["description"] = write_symmetry.__doc__
@@ -616,12 +653,15 @@ def write_symmetry(path, tube, bl, args, info, vectors=True):
 def build(args, argv=(), verbose=True):
     """tube, V, Bloch data and header info for parsed arguments; runs the self-checks"""
     tube = Tube(args.n, args.m, cells=args.cells, torus=args.torus, acc=args.acc)
-    V = tube.interaction(args.U, args.dielectric, args.hopping_energy, args.form)
+    potential, formula = read_potential(args.potential) if args.potential else (None, None)
+    if potential:
+        args.form, args.U, args.dielectric = "potential", float(potential(0.)), math.nan
+    V = tube.interaction(args.U, args.dielectric, args.hopping_energy, args.form, potential)
     bl = tube.bloch()
     checks = self_check(tube, V, bl, verbose=verbose)
     info = dict(bipartite=is_bipartite(tube.Nx, tube.bonds), gap_torus=tube.free_gap(),
                 gap_infinite=infinite_tube_gap(tube.n, tube.m), vmin=float(np.linalg.eigvalsh(V).min()),
-                argv=list(argv), checks=checks)
+                argv=list(argv), checks=checks, formula=formula)
     return tube, V, bl, info
 
 
@@ -638,6 +678,7 @@ def parser():
     p.add_argument("--dielectric", type=float, default=1.0, help="epsilon for x != y")
     p.add_argument("--hopping-energy", type=float, default=2.7, help="kappa in eV")
     p.add_argument("--form", choices=FORMS, default="ohno")
+    p.add_argument("--potential", metavar="FILE", help="V(r) from a json file instead of --form, --U, --dielectric (see above)")
     p.add_argument("--beta", type=float, default=24.0, help="inverse temperature in units of 1/kappa")
     p.add_argument("--Nt", type=int, default=96)
     p.add_argument("--autotune", action=argparse.BooleanOptionalAction, default=True,
@@ -678,6 +719,8 @@ def main(argv=None):
     args = parser().parse_args(argv)
     if args.torus is not None and args.cells != 1:
         raise SystemExit("--cells and --torus exclude each other")
+    if args.potential and any(getattr(args, k) != parser().get_default(k) for k in ("form", "U", "dielectric")):
+        raise SystemExit("--potential replaces --form, --U and --dielectric")
     if args.block_size is not None and args.block_size < 1:
         raise SystemExit("--block-size must be >= 1")
     tube, V, bl, info = build(args, argv)
